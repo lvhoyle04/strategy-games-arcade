@@ -5,6 +5,7 @@ import time
 import streamlit as st
 
 from data_store import append_row, make_id, today_iso
+from ui_kit import render_action_toolbar
 
 EMPTY, HUMAN, AI = 0, 1, 2
 COL_LETTERS = "ABCDEFGH"
@@ -244,6 +245,20 @@ def _init_rv_state() -> None:
         st.session_state.rv_result = None
         st.session_state.rv_note = ""
         st.session_state.rv_saved = False
+        st.session_state.rv_show_save = False
+
+
+def _reset_rv(diff: str, rules: dict) -> None:
+    st.session_state.rv_rules = dict(rules)
+    st.session_state.rv_board = _new_board(rules)
+    st.session_state.rv_diff = diff
+    st.session_state.rv_last = None
+    st.session_state.rv_log = []
+    st.session_state.rv_undo = []
+    st.session_state.rv_result = None
+    st.session_state.rv_note = ""
+    st.session_state.rv_saved = False
+    st.session_state.rv_show_save = False
 
 
 def _finish_check() -> None:
@@ -270,11 +285,11 @@ def render_reversi_game() -> None:
     with st.expander("⚙️ House Rules & Alternate Variants (toggle before starting a new game)", expanded=False):
         r1, r2, r3 = st.columns(3)
         with r1:
-            v_anti = st.checkbox("Anti-Reversi (Misère)", value=rules["anti_reversi"], help="Player with the FEWEST discs at the end wins.", key="rv_r_anti")
+            v_anti = st.checkbox("Anti-Reversi (Misère)", value=rules["anti_reversi"], key="rv_r_anti")
         with r2:
-            v_6x6 = st.checkbox("6×6 Quick Board", value=rules["board_6x6"], help="Faster 36-square board instead of standard 8×8.", key="rv_r_6")
+            v_6x6 = st.checkbox("6×6 Quick Board", value=rules["board_6x6"], key="rv_r_6")
         with r3:
-            v_hc = st.checkbox("4-Corner Handicap", value=rules["corner_handicap"], help="Starts with all four corners pre-filled for one player.", key="rv_r_hc")
+            v_hc = st.checkbox("4-Corner Handicap", value=rules["corner_handicap"], key="rv_r_hc")
             v_hc_for = st.selectbox("Give Corners To", ["You", "AI"], index=0 if rules.get("handicap_for", "You") == "You" else 1, disabled=not v_hc, key="rv_r_hcf")
 
     c1, c2, c3 = st.columns([1.4, 1.2, 1.0])
@@ -284,16 +299,7 @@ def render_reversi_game() -> None:
         st.write("")
         st.write("")
         if st.button("New Game (Apply Rules)", type="primary", use_container_width=True, key="rv_new"):
-            new_rules = {"anti_reversi": v_anti, "board_6x6": v_6x6, "corner_handicap": v_hc, "handicap_for": v_hc_for}
-            st.session_state.rv_rules = new_rules
-            st.session_state.rv_board = _new_board(new_rules)
-            st.session_state.rv_diff = pick_diff
-            st.session_state.rv_last = None
-            st.session_state.rv_log = []
-            st.session_state.rv_undo = []
-            st.session_state.rv_result = None
-            st.session_state.rv_note = ""
-            st.session_state.rv_saved = False
+            _reset_rv(pick_diff, {"anti_reversi": v_anti, "board_6x6": v_6x6, "corner_handicap": v_hc, "handicap_for": v_hc_for})
             st.rerun()
     with c3:
         st.write("")
@@ -306,7 +312,16 @@ def render_reversi_game() -> None:
             st.session_state.rv_result = None
             st.session_state.rv_note = ""
             st.session_state.rv_saved = False
+            st.session_state.rv_show_save = False
             st.rerun()
+
+    discard_clicked, save_early_clicked = render_action_toolbar("rv", can_discard=(len(st.session_state.rv_log) > 0 or bool(result)))
+    if discard_clicked:
+        _reset_rv(diff, rules)
+        st.toast("Reversi game discarded & reset.")
+        st.rerun()
+    if save_early_clicked:
+        st.session_state.rv_show_save = True
 
     active_variants = _active_rules_list(rules)
     col_l, col_r = st.columns([1.25, 1])
@@ -323,10 +338,13 @@ def render_reversi_game() -> None:
 
         if result == "Win":
             st.success(f"**You Win** ({hu_c}–{ai_c})!")
+            st.session_state.rv_show_save = True
         elif result == "Loss":
             st.error(f"**AI Wins** ({hu_c}–{ai_c}).")
+            st.session_state.rv_show_save = True
         elif result == "Draw":
             st.info(f"**Draw** ({hu_c}–{ai_c}).")
+            st.session_state.rv_show_save = True
         elif human_moves:
             options = {f"{_coord_label(r, c)}  (flips {len(fl)})": (r, c) for (r, c), fl in sorted(human_moves.items())}
             pick_lbl = st.selectbox("Select Move", list(options.keys()), key=f"rv_mv_{len(st.session_state.rv_log)}")
@@ -368,30 +386,32 @@ def render_reversi_game() -> None:
             with st.expander("Move Sequence"):
                 st.code(" ".join(st.session_state.rv_log), language="text")
 
-        if result:
-            st.divider()
-            if st.session_state.rv_saved:
-                st.success("Match saved to `Game_History`.")
-            else:
-                with st.form("rv_save_form"):
-                    blunder = st.text_input("Key Blunder (optional)", key="rv_blunder")
-                    lesson = st.text_input("Lesson / Takeaway (optional)", key="rv_lesson")
-                    if st.form_submit_button("Save Match to Game_History", type="primary", use_container_width=True):
-                        rules_meta = ", ".join(active_variants) if active_variants else "Standard"
-                        if append_row(
-                            "Game_History",
-                            {
-                                "ID": make_id("GM"),
-                                "Date": today_iso(),
-                                "Game": "Reversi",
-                                "Difficulty": diff,
-                                "Result": result,
-                                "Score_Or_Moves": f"{hu_c}-{ai_c}",
-                                "Key_Blunder": blunder.strip(),
-                                "Lesson": lesson.strip(),
-                                "PGN_Or_Meta": f"Rules: {rules_meta} | Moves: {' '.join(st.session_state.rv_log)}",
-                            },
-                        ):
-                            st.session_state.rv_saved = True
-                            st.toast("Reversi match saved!")
-                            st.rerun()
+    if st.session_state.get("rv_show_save"):
+        st.divider()
+        if st.session_state.rv_saved:
+            st.success("Match saved to `Game_History`.")
+        else:
+            res_val = result or "Completed"
+            with st.form("rv_save_form"):
+                st.caption(f"Saving to `Game_History` as **{res_val}** ({hu_c}-{ai_c})")
+                blunder = st.text_input("Key Blunder (optional)", key="rv_blunder")
+                lesson = st.text_input("Lesson / Takeaway (optional)", key="rv_lesson")
+                if st.form_submit_button("Save Match to Game_History", type="primary", use_container_width=True):
+                    rules_meta = ", ".join(active_variants) if active_variants else "Standard"
+                    if append_row(
+                        "Game_History",
+                        {
+                            "ID": make_id("GM"),
+                            "Date": today_iso(),
+                            "Game": "Reversi",
+                            "Difficulty": diff,
+                            "Result": res_val,
+                            "Score_Or_Moves": f"{hu_c}-{ai_c}",
+                            "Key_Blunder": blunder.strip(),
+                            "Lesson": lesson.strip(),
+                            "PGN_Or_Meta": f"Rules: {rules_meta} | Moves: {' '.join(st.session_state.rv_log)}",
+                        },
+                    ):
+                        st.session_state.rv_saved = True
+                        st.toast("Reversi match saved for analysis!")
+                        st.rerun()
