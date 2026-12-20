@@ -1,8 +1,8 @@
-import html
 import random
 import streamlit as st
 
 from data_store import append_row, make_id, today_iso
+from ui_kit import render_action_toolbar, render_felt_table, render_hand_fan
 
 SUITS = ["D", "C", "H", "S"]
 SUIT_SYM = {"C": "♣", "D": "♦", "S": "♠", "H": "♥"}
@@ -12,9 +12,9 @@ RVAL = {r: i for i, r in enumerate(RANKS, start=2)}
 
 def _card_str(card: str) -> str:
     if card == "BJ":
-        return "🃏 Big Joker"
+        return "🃏 Big"
     if card == "LJ":
-        return "🃏 Little Joker"
+        return "🃏 Little"
     return f"{card[:-1]}{SUIT_SYM[card[-1]]}"
 
 
@@ -107,7 +107,6 @@ def _ai_play_card(seat: int, hand: list[str], trick: list[tuple[int, str]], brok
     partner_bid_nil = st.session_state.sp_bids[partner] == 0
 
     if not trick:
-        # Lead high non-spade winners first, or low cards if covering partner's Nil
         if partner_bid_nil:
             return max(legal, key=lambda c: _card_power(c, _eff_suit(c), rules))
         non_s = [c for c in legal if _eff_suit(c) != "S"]
@@ -121,11 +120,8 @@ def _ai_play_card(seat: int, hand: list[str], trick: list[tuple[int, str]], brok
     beating = [c for c in legal if _card_power(c, led_suit, rules) > cur_best_pow]
     losing = [c for c in legal if _card_power(c, led_suit, rules) <= cur_best_pow]
 
-    # If partner currently holds the trick and didn't bid Nil, dump lowest legal card
     if cur_winner == partner and not partner_bid_nil:
         return min(legal, key=lambda c: _card_power(c, led_suit, rules))
-
-    # Otherwise try to win cheaply
     if beating:
         return min(beating, key=lambda c: _card_power(c, led_suit, rules))
     return min(losing, key=lambda c: _card_power(c, led_suit, rules))
@@ -193,7 +189,7 @@ def _score_spades_hand() -> None:
     blind = st.session_state.sp_blind
     won = st.session_state.sp_tricks_won
 
-    teams = [(0, 2, "Your Team (You + North)"), (1, 3, "Opponents (West + East)")]
+    teams = [(0, 2, "Your Team"), (1, 3, "Opponents")]
     lines = []
 
     for t_idx, (s1, s2, label) in enumerate(teams):
@@ -251,6 +247,20 @@ def _advance_ai_turns() -> None:
         st.session_state.sp_turn = (seat + 1) % 4
 
 
+def _reset_spades(diff: str | None = None, new_rules: dict | None = None) -> None:
+    if diff is not None:
+        st.session_state.sp_diff = diff
+    if new_rules is not None:
+        st.session_state.sp_rules = new_rules
+    st.session_state.sp_team_scores = [0, 0]
+    st.session_state.sp_bags = [0, 0]
+    st.session_state.sp_hand_num = 0
+    st.session_state.sp_result = None
+    st.session_state.sp_saved = False
+    st.session_state.sp_show_save = False
+    _deal_spades_hand()
+
+
 def _init_spades_state() -> None:
     if "sp_team_scores" not in st.session_state:
         st.session_state.sp_diff = "Medium"
@@ -263,30 +273,27 @@ def _init_spades_state() -> None:
             "lead_spades_anytime": False,
             "short_250": False,
         }
-        st.session_state.sp_team_scores = [0, 0]
-        st.session_state.sp_bags = [0, 0]
-        st.session_state.sp_hand_num = 0
-        st.session_state.sp_result = None
-        st.session_state.sp_saved = False
-        _deal_spades_hand()
+        _reset_spades()
 
 
 def render_spades_game() -> None:
     _init_spades_state()
     rules = st.session_state.sp_rules
+    active_variants = _active_rules_list(rules)
+    phase = st.session_state.sp_phase
 
     with st.expander("⚙️ House Rules & Alternate Variants (toggle before starting a new match)", expanded=False):
         r1, r2, r3 = st.columns(3)
         with r1:
-            v_jok = st.checkbox("Jokers High (Big & Little Joker)", value=rules["jokers_high"], help="Replaces 2♣ & 2♦ with Big Joker (top trump) and Little Joker (2nd trump).", key="sp_r_jok")
-            v_2s = st.checkbox("Deuce of Spades High (2♠)", value=rules["deuce_high"], help="2♠ ranks right below Jokers and above A♠.", key="sp_r_2s")
+            v_jok = st.checkbox("Jokers High (Big & Little Joker)", value=rules["jokers_high"], key="sp_r_jok")
+            v_2s = st.checkbox("Deuce of Spades High (2♠)", value=rules["deuce_high"], key="sp_r_2s")
         with r2:
-            v_nil = st.checkbox("Allow Nil (+100 / -100)", value=rules["allow_nil"], help="Allow bidding 0 tricks for a ±100 bonus/penalty.", key="sp_r_nil")
-            v_bnil = st.checkbox("Allow Blind Nil (+200 / -200)", value=rules["allow_blind_nil"], help="Bid Nil before looking at your cards for ±200.", key="sp_r_bnil")
+            v_nil = st.checkbox("Allow Nil (+100 / -100)", value=rules["allow_nil"], key="sp_r_nil")
+            v_bnil = st.checkbox("Allow Blind Nil (+200 / -200)", value=rules["allow_blind_nil"], key="sp_r_bnil")
         with r3:
-            v_bag = st.checkbox("Sandbag Penalty (-100 per 10 Bags)", value=rules["bag_penalty"], help="Uncheck if your family plays without overtrick bag penalties.", key="sp_r_bag")
-            v_lead = st.checkbox("Lead Spades Anytime", value=rules["lead_spades_anytime"], help="Allow leading Spades on any trick without breaking first.", key="sp_r_lead")
-            v_250 = st.checkbox("250-Point Short Game", value=rules["short_250"], help="Play to 250 points instead of 500.", key="sp_r_250")
+            v_bag = st.checkbox("Sandbag Penalty (-100 per 10 Bags)", value=rules["bag_penalty"], key="sp_r_bag")
+            v_lead = st.checkbox("Lead Spades Anytime", value=rules["lead_spades_anytime"], key="sp_r_lead")
+            v_250 = st.checkbox("250-Point Short Game", value=rules["short_250"], key="sp_r_250")
 
     c1, c2 = st.columns([1.4, 1.1])
     with c1:
@@ -295,8 +302,7 @@ def render_spades_game() -> None:
         st.write("")
         st.write("")
         if st.button("New Match (Apply Rules)", type="primary", use_container_width=True, key="sp_new_match"):
-            st.session_state.sp_diff = pick_diff
-            st.session_state.sp_rules = {
+            _reset_spades(pick_diff, {
                 "jokers_high": v_jok,
                 "deuce_high": v_2s,
                 "allow_nil": v_nil,
@@ -304,48 +310,72 @@ def render_spades_game() -> None:
                 "bag_penalty": v_bag,
                 "lead_spades_anytime": v_lead,
                 "short_250": v_250,
-            }
-            st.session_state.sp_team_scores = [0, 0]
-            st.session_state.sp_bags = [0, 0]
-            st.session_state.sp_hand_num = 0
-            st.session_state.sp_result = None
-            st.session_state.sp_saved = False
-            _deal_spades_hand()
+            })
             st.rerun()
 
-    active_variants = _active_rules_list(rules)
-    target_pts = 250 if rules.get("short_250") else 500
-    st.caption(
-        f"First partnership to **{target_pts}** pts wins • "
-        f"Active rules: **{', '.join(active_variants) if active_variants else 'Standard'}**"
-    )
+    discard_clicked, save_early_clicked = render_action_toolbar("sp")
+    if discard_clicked:
+        _reset_spades()
+        st.toast("Spades match discarded & redealt.")
+        st.rerun()
+    if save_early_clicked:
+        st.session_state.sp_show_save = True
 
-    # Team Scoreboard
+    target_pts = 250 if rules.get("short_250") else 500
+    st.caption(f"First team to **{target_pts}** pts • Active rules: **{', '.join(active_variants) if active_variants else 'Standard'}**")
+
+    # Compact Team Scoreboard
     t1, t2 = st.columns(2)
     with t1:
         st.markdown(
-            f'<div class="card">'
+            f'<div class="card" style="padding:10px 14px;">'
             f'<div class="card-label">Your Team (You + North AI)</div>'
-            f'<div class="card-val">{st.session_state.sp_team_scores[0]} pts</div>'
-            f'<div style="font-size:0.8rem;color:#9BA7B4;">Bags: {st.session_state.sp_bags[0]} • '
-            f'Tricks this hand: {st.session_state.sp_tricks_won[0] + st.session_state.sp_tricks_won[2]} / '
-            f'{st.session_state.sp_bids[0] + st.session_state.sp_bids[2]}</div>'
+            f'<div class="card-val">{st.session_state.sp_team_scores[0]} pts '
+            f'<span style="font-size:0.85rem;color:#9BA7B4;">• Bags: {st.session_state.sp_bags[0]} • '
+            f'Tricks: {st.session_state.sp_tricks_won[0] + st.session_state.sp_tricks_won[2]} / {st.session_state.sp_bids[0] + st.session_state.sp_bids[2]}</span></div>'
             f'</div>',
             unsafe_allow_html=True,
         )
     with t2:
         st.markdown(
-            f'<div class="card-slate">'
+            f'<div class="card-slate" style="padding:10px 14px;">'
             f'<div class="card-label">Opponents (West AI + East AI)</div>'
-            f'<div class="card-val-light">{st.session_state.sp_team_scores[1]} pts</div>'
-            f'<div style="font-size:0.8rem;color:#9BA7B4;">Bags: {st.session_state.sp_bags[1]} • '
-            f'Tricks this hand: {st.session_state.sp_tricks_won[1] + st.session_state.sp_tricks_won[3]} / '
-            f'{st.session_state.sp_bids[1] + st.session_state.sp_bids[3]}</div>'
+            f'<div class="card-val-light">{st.session_state.sp_team_scores[1]} pts '
+            f'<span style="font-size:0.85rem;color:#9BA7B4;">• Bags: {st.session_state.sp_bags[1]} • '
+            f'Tricks: {st.session_state.sp_tricks_won[1] + st.session_state.sp_tricks_won[3]} / {st.session_state.sp_bids[1] + st.session_state.sp_bids[3]}</span></div>'
             f'</div>',
             unsafe_allow_html=True,
         )
 
-    phase = st.session_state.sp_phase
+    seat_names = ["You (South)", "West AI", "North (Partner)", "East AI"]
+    metas = []
+    for s in range(4):
+        if phase == "bid":
+            metas.append("Bidding…")
+        else:
+            b_lbl = "Blind Nil" if st.session_state.sp_blind[s] else ("Nil" if st.session_state.sp_bids[s] == 0 else str(st.session_state.sp_bids[s]))
+            metas.append(f"Won {st.session_state.sp_tricks_won[s]} / Bid {b_lbl}")
+
+    counts = [len(st.session_state.sp_hands[i]) for i in range(4)]
+    trick_map = {seat: card for seat, card in st.session_state.sp_trick}
+    center_lbl = (
+        f"HAND {st.session_state.sp_hand_num + 1} • BIDDING"
+        if phase == "bid"
+        else f"TRICK {st.session_state.sp_trick_no + 1}/13 • {'♠ BROKEN' if st.session_state.sp_broken else 'UNBROKEN'}"
+    )
+    render_felt_table(
+        seat_names=seat_names,
+        seat_metas=metas,
+        card_counts=counts,
+        trick_map=trick_map,
+        center_label=center_lbl,
+        active_seat=st.session_state.sp_turn if phase == "play" else (0 if phase == "bid" else None),
+    )
+
+    if st.session_state.sp_last_trick and phase == "play":
+        last_line = " • ".join(f"{seat_names[s].split()[0]}: {_card_str(c)}" for s, c in st.session_state.sp_last_trick)
+        st.caption(f"Previous trick: {last_line}")
+
     my_hand = st.session_state.sp_hands[0]
 
     # --- BID PHASE ---
@@ -356,13 +386,19 @@ def render_spades_game() -> None:
             blind_mode = st.checkbox("Declare Blind Nil before viewing hand (+200 / -200)", key=f"sp_bn_{st.session_state.sp_hand_num}")
 
         if not blind_mode:
-            st.markdown("**Your Hand:** " + "  |  ".join(_card_str(c) for c in my_hand))
+            render_hand_fan(my_hand)
             min_b = 0 if rules.get("allow_nil") else 1
-            my_bid = st.slider("Your Bid (0 = Nil)" if min_b == 0 else "Your Bid", min_b, 13, max(min_b, _ai_estimate_bid(my_hand, rules)), key=f"sp_bid_sl_{st.session_state.sp_hand_num}")
+            my_bid = st.slider(
+                "Your Bid (0 = Nil)" if min_b == 0 else "Your Bid",
+                min_b,
+                13,
+                max(min_b, _ai_estimate_bid(my_hand, rules)),
+                key=f"sp_bid_sl_{st.session_state.sp_hand_num}",
+            )
         else:
             my_bid = 0
 
-        if st.button("Lock In Bid", type="primary", key="sp_bid_go"):
+        if st.button("Lock In Bid", type="primary", use_container_width=True, key="sp_bid_go"):
             st.session_state.sp_bids = [
                 int(my_bid),
                 _ai_estimate_bid(st.session_state.sp_hands[1], rules),
@@ -374,30 +410,13 @@ def render_spades_game() -> None:
             st.session_state.sp_turn = (st.session_state.sp_hand_num + 1) % 4
             _advance_ai_turns()
             st.rerun()
-        return
 
-    # --- TABLE / CURRENT TRICK ---
-    seat_names = ["You (South)", "West AI", "North (Partner)", "East AI"]
-    trick_map = {seat: _card_str(c) for seat, c in st.session_state.sp_trick}
-    last_map = {seat: _card_str(c) for seat, c in st.session_state.sp_last_trick}
-    s_cols = st.columns(4)
-    for s in range(4):
-        bid_lbl = "Blind Nil" if st.session_state.sp_blind[s] else ("Nil" if st.session_state.sp_bids[s] == 0 else str(st.session_state.sp_bids[s]))
-        with s_cols[s]:
-            st.markdown(
-                f'<div class="card-slate" style="text-align:center;padding:10px;">'
-                f'<div class="card-label">{html.escape(seat_names[s])}</div>'
-                f'<div style="font-size:1.3rem;font-weight:700;color:#F3E5AB;">{html.escape(trick_map.get(s, "—"))}</div>'
-                f'<div style="font-size:0.75rem;color:#9BA7B4;">Won {st.session_state.sp_tricks_won[s]} / Bid {bid_lbl} • Last: {html.escape(last_map.get(s, "—"))}</div>'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
-
-    if phase == "play":
-        st.caption(f"Trick **{st.session_state.sp_trick_no + 1} / 13** • Spades Broken: **{'Yes' if st.session_state.sp_broken else 'No'}**")
+    # --- PLAY PHASE ---
+    elif phase == "play":
         legal = set(_legal_cards(my_hand, st.session_state.sp_trick, st.session_state.sp_broken, rules))
         st.markdown("#### Your Hand")
-        cols = st.columns(7)
+        render_hand_fan(my_hand, legal=legal)
+        cols = st.columns(min(len(my_hand), 7) or 1)
         for idx, card in enumerate(my_hand):
             ok = card in legal
             with cols[idx % 7]:
@@ -422,17 +441,22 @@ def render_spades_game() -> None:
 
     elif phase == "match_over":
         st.success(st.session_state.sp_hand_summary)
-        res = st.session_state.sp_result
         score_line = f"Us {st.session_state.sp_team_scores[0]} – Them {st.session_state.sp_team_scores[1]}"
-        if res == "Win":
+        if st.session_state.sp_result == "Win":
             st.success(f"**Match Over — Your Team Wins!** ({score_line})")
         else:
             st.error(f"**Match Over — Opponents Win.** ({score_line})")
+        st.session_state.sp_show_save = True
 
+    if st.session_state.get("sp_show_save"):
+        st.divider()
         if st.session_state.sp_saved:
-            st.info("Match saved to `Game_History`.")
+            st.success("Match saved to `Game_History`.")
         else:
+            score_line = f"Us {st.session_state.sp_team_scores[0]} – Them {st.session_state.sp_team_scores[1]}"
+            res_val = st.session_state.sp_result if phase == "match_over" else "Completed"
             with st.form("sp_save_form"):
+                st.caption(f"Saving to `Game_History` as **{res_val}** ({score_line})")
                 blunder = st.text_input("Key Blunder (optional)", key="sp_blunder")
                 lesson = st.text_input("Lesson / Takeaway (optional)", key="sp_lesson")
                 if st.form_submit_button("Save Match to Game_History", type="primary", use_container_width=True):
@@ -444,7 +468,7 @@ def render_spades_game() -> None:
                             "Date": today_iso(),
                             "Game": "Spades",
                             "Difficulty": st.session_state.sp_diff,
-                            "Result": res,
+                            "Result": res_val,
                             "Score_Or_Moves": score_line,
                             "Key_Blunder": blunder.strip(),
                             "Lesson": lesson.strip(),
@@ -452,5 +476,5 @@ def render_spades_game() -> None:
                         },
                     ):
                         st.session_state.sp_saved = True
-                        st.toast("Spades match saved!")
+                        st.toast("Spades match saved for analysis!")
                         st.rerun()
