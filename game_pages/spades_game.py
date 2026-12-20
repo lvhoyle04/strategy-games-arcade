@@ -2,7 +2,13 @@ import random
 import streamlit as st
 
 from data_store import append_row, make_id, today_iso
-from ui_kit import render_action_toolbar, render_felt_table, render_hand_fan
+from ui_kit import (
+    render_action_toolbar,
+    render_felt_table,
+    render_hand_fan,
+    render_practice_hands,
+    render_trick_history,
+)
 
 SUITS = ["D", "C", "H", "S"]
 SUIT_SYM = {"C": "♣", "D": "♦", "S": "♠", "H": "♥"}
@@ -160,6 +166,7 @@ def _deal_spades_hand() -> None:
     st.session_state.sp_tricks_won = [0, 0, 0, 0]
     st.session_state.sp_trick = []
     st.session_state.sp_last_trick = []
+    st.session_state.sp_trick_log = []
     st.session_state.sp_trick_no = 0
     st.session_state.sp_broken = False
     st.session_state.sp_phase = "bid"
@@ -170,8 +177,14 @@ def _resolve_trick() -> None:
     rules = st.session_state.sp_rules
     trick = st.session_state.sp_trick
     led_suit = _eff_suit(trick[0][1])
-    win_seat, _ = max(trick, key=lambda item: _card_power(item[1], led_suit, rules))
+    win_seat, win_card = max(trick, key=lambda item: _card_power(item[1], led_suit, rules))
     st.session_state.sp_tricks_won[win_seat] += 1
+    st.session_state.sp_trick_log.append({
+        "trick_no": st.session_state.sp_trick_no + 1,
+        "winner": win_seat,
+        "cards": dict(trick),
+        "extra": f"Took with {_card_str(win_card)}",
+    })
     st.session_state.sp_last_trick = list(trick)
     st.session_state.sp_trick = []
     st.session_state.sp_trick_no += 1
@@ -324,7 +337,6 @@ def render_spades_game() -> None:
     target_pts = 250 if rules.get("short_250") else 500
     st.caption(f"First team to **{target_pts}** pts • Active rules: **{', '.join(active_variants) if active_variants else 'Standard'}**")
 
-    # Compact Team Scoreboard
     t1, t2 = st.columns(2)
     with t1:
         st.markdown(
@@ -372,13 +384,11 @@ def render_spades_game() -> None:
         active_seat=st.session_state.sp_turn if phase == "play" else (0 if phase == "bid" else None),
     )
 
-    if st.session_state.sp_last_trick and phase == "play":
-        last_line = " • ".join(f"{seat_names[s].split()[0]}: {_card_str(c)}" for s, c in st.session_state.sp_last_trick)
-        st.caption(f"Previous trick: {last_line}")
+    render_trick_history(st.session_state.get("sp_trick_log", []), seat_names, title="Spades Hand Ledger")
+    render_practice_hands(st.session_state.sp_hands, seat_names, "sp")
 
     my_hand = st.session_state.sp_hands[0]
 
-    # --- BID PHASE ---
     if phase == "bid":
         st.markdown(f"#### Hand {st.session_state.sp_hand_num + 1} — Bidding")
         blind_mode = False
@@ -411,7 +421,6 @@ def render_spades_game() -> None:
             _advance_ai_turns()
             st.rerun()
 
-    # --- PLAY PHASE ---
     elif phase == "play":
         legal = set(_legal_cards(my_hand, st.session_state.sp_trick, st.session_state.sp_broken, rules))
         st.markdown("#### Your Hand")
