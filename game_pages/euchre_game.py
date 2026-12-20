@@ -2,7 +2,14 @@ import random
 import streamlit as st
 
 from data_store import append_row, make_id, today_iso
-from ui_kit import render_action_toolbar, render_card_html, render_felt_table, render_hand_fan
+from ui_kit import (
+    render_action_toolbar,
+    render_card_html,
+    render_felt_table,
+    render_hand_fan,
+    render_practice_hands,
+    render_trick_history,
+)
 
 SUITS = ["S", "H", "D", "C"]
 SUIT_SYM = {"S": "♠", "H": "♥", "D": "♦", "C": "♣"}
@@ -162,6 +169,7 @@ def _deal_euchre_hand() -> None:
     st.session_state.eu_tricks_won = [0, 0]
     st.session_state.eu_trick = []
     st.session_state.eu_last_trick = []
+    st.session_state.eu_trick_log = []
     st.session_state.eu_trick_no = 0
     st.session_state.eu_phase = "bid1"
     st.session_state.eu_bid_turn = (st.session_state.eu_dealer + 1) % 4
@@ -247,10 +255,17 @@ def _advance_ai_bidding() -> None:
 
 def _resolve_trick() -> None:
     trump = st.session_state.eu_trump
+    trump_lbl = SUIT_NAME.get(trump or "", "Not Set")
     trick = st.session_state.eu_trick
     led_suit = _eff_suit(trick[0][1], trump)
     win_seat, _ = max(trick, key=lambda item: _card_power(item[1], trump, led_suit))
     st.session_state.eu_tricks_won[win_seat % 2] += 1
+    st.session_state.eu_trick_log.append({
+        "trick_no": st.session_state.eu_trick_no + 1,
+        "winner": win_seat,
+        "cards": dict(trick),
+        "extra": f"Trump: {trump_lbl}",
+    })
     st.session_state.eu_last_trick = list(trick)
     st.session_state.eu_trick = []
     st.session_state.eu_trick_no += 1
@@ -426,15 +441,14 @@ def render_euchre_game() -> None:
         active_seat=st.session_state.eu_turn if phase == "play" else (0 if phase in ("bid1", "bid2", "dealer_discard") else None),
     )
 
+    render_trick_history(st.session_state.get("eu_trick_log", []), seat_names, title="Euchre Hand Ledger")
+    render_practice_hands(st.session_state.eu_hands, seat_names, "eu")
+
     if st.session_state.eu_bid_log:
         st.caption("Bidding: " + " → ".join(st.session_state.eu_bid_log))
-    if st.session_state.eu_last_trick and phase == "play":
-        last_line = " • ".join(f"{seat_names[s].split()[0]}: {_card_str(c)}" for s, c in st.session_state.eu_last_trick)
-        st.caption(f"Previous trick: {last_line}")
 
     my_hand = st.session_state.eu_hands[0]
 
-    # --- BIDDING ROUND 1 ---
     if phase == "bid1":
         up = st.session_state.eu_upcard
         up_suit = up[-1]
@@ -466,7 +480,6 @@ def render_euchre_game() -> None:
                 _advance_ai_bidding()
                 st.rerun()
 
-    # --- BIDDING ROUND 2 ---
     elif phase == "bid2":
         up_suit = st.session_state.eu_upcard[-1]
         choices = [s for s in SUITS if s != up_suit]
@@ -496,7 +509,6 @@ def render_euchre_game() -> None:
                     _advance_ai_bidding()
                 st.rerun()
 
-    # --- DEALER DISCARD ---
     elif phase == "dealer_discard":
         st.warning("You picked up the turn-up card as Dealer — choose one card to discard:")
         render_hand_fan(my_hand)
@@ -512,7 +524,6 @@ def render_euchre_game() -> None:
                     _advance_ai_play()
                     st.rerun()
 
-    # --- PLAY PHASE ---
     elif phase == "play":
         legal = set(_legal_cards(my_hand, st.session_state.eu_trick, st.session_state.eu_trump))
         st.markdown("#### Your Hand")
