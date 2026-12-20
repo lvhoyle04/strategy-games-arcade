@@ -7,6 +7,7 @@ import chess.svg
 import streamlit as st
 
 from data_store import append_row, make_id, today_iso
+from ui_kit import render_action_toolbar
 
 PIECE_VALUES = {
     chess.PAWN: 100,
@@ -174,13 +175,10 @@ def _move_order_score(board: chess.Board, move: chess.Move, rules: dict) -> int:
 def _negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, deadline: float, rules: dict, w_chk: int, b_chk: int) -> int:
     if time.monotonic() > deadline:
         raise _SearchTimeout()
-    if rules.get("koth"):
-        # Previous mover won by stepping onto the hill
-        if board.king(not board.turn) in KOTH_SQUARES:
-            return -MATE_SCORE + ply
-    if rules.get("three_check"):
-        if w_chk >= 3 or b_chk >= 3:
-            return -MATE_SCORE + ply
+    if rules.get("koth") and board.king(not board.turn) in KOTH_SQUARES:
+        return -MATE_SCORE + ply
+    if rules.get("three_check") and (w_chk >= 3 or b_chk >= 3):
+        return -MATE_SCORE + ply
     if board.is_checkmate():
         return -MATE_SCORE + ply
     if board.is_stalemate() or board.is_insufficient_material() or board.is_seventyfive_moves() or board.is_fivefold_repetition():
@@ -305,16 +303,12 @@ def _init_chess_state() -> None:
         st.session_state.ch_board = chess.Board()
         st.session_state.ch_color = chess.WHITE
         st.session_state.ch_diff = "Medium"
-        st.session_state.ch_rules = {
-            "chess960": False,
-            "koth": False,
-            "three_check": False,
-            "no_castling": False,
-        }
+        st.session_state.ch_rules = {"chess960": False, "koth": False, "three_check": False, "no_castling": False}
         st.session_state.ch_result = None
         st.session_state.ch_reason = ""
         st.session_state.ch_pgn_res = "*"
         st.session_state.ch_saved = False
+        st.session_state.ch_show_save = False
 
 
 def _start_new_game(color: bool, diff: str, rules: dict) -> None:
@@ -334,6 +328,7 @@ def _start_new_game(color: bool, diff: str, rules: dict) -> None:
     st.session_state.ch_reason = ""
     st.session_state.ch_pgn_res = "*"
     st.session_state.ch_saved = False
+    st.session_state.ch_show_save = False
     if color == chess.BLACK:
         ai_mv = _choose_ai_move(b, diff, rules)
         if ai_mv:
@@ -388,11 +383,11 @@ def render_chess_game() -> None:
     with st.expander("⚙️ House Rules & Alternate Variants (toggle before starting a new game)", expanded=False):
         r1, r2 = st.columns(2)
         with r1:
-            v_960 = st.checkbox("Chess960 (Fischer Random)", value=rules["chess960"], help="Randomizes back-rank pieces symmetrically at start (supports Chess960 castling).", key="ch_r_960")
-            v_koth = st.checkbox("King of the Hill (d4/e4/d5/e5)", value=rules["koth"], help="Highlights the 4 center squares in green; moving your king there wins instantly.", key="ch_r_koth")
+            v_960 = st.checkbox("Chess960 (Fischer Random)", value=rules["chess960"], key="ch_r_960")
+            v_koth = st.checkbox("King of the Hill (d4/e4/d5/e5)", value=rules["koth"], key="ch_r_koth")
         with r2:
-            v_3c = st.checkbox("Three-Check", value=rules["three_check"], help="First side to put the opponent's king in check 3 times wins.", key="ch_r_3c")
-            v_nc = st.checkbox("No Castling", value=rules["no_castling"], help="Removes castling rights for both sides from Move 1.", key="ch_r_nc")
+            v_3c = st.checkbox("Three-Check", value=rules["three_check"], key="ch_r_3c")
+            v_nc = st.checkbox("No Castling", value=rules["no_castling"], key="ch_r_nc")
 
     c_top1, c_top2, c_top3 = st.columns([1.2, 1.2, 1.2])
     with c_top1:
@@ -403,9 +398,20 @@ def render_chess_game() -> None:
         st.write("")
         st.write("")
         if st.button("New Game (Apply Rules)", type="primary", use_container_width=True, key="ch_new_btn"):
-            new_rules = {"chess960": v_960, "koth": v_koth, "three_check": v_3c, "no_castling": v_nc}
-            _start_new_game(chess.WHITE if pick_color == "White" else chess.BLACK, pick_diff, new_rules)
+            _start_new_game(
+                chess.WHITE if pick_color == "White" else chess.BLACK,
+                pick_diff,
+                {"chess960": v_960, "koth": v_koth, "three_check": v_3c, "no_castling": v_nc},
+            )
             st.rerun()
+
+    discard_clicked, save_early_clicked = render_action_toolbar("ch", can_discard=(len(board.move_stack) > 0 or bool(st.session_state.ch_result)))
+    if discard_clicked:
+        _start_new_game(player_color, diff, rules)
+        st.toast("Chess game discarded & reset.")
+        st.rerun()
+    if save_early_clicked:
+        st.session_state.ch_show_save = True
 
     active_variants = _active_rules_list(rules)
     st.caption(f"Active rules: **{', '.join(active_variants) if active_variants else 'Standard'}**")
@@ -425,6 +431,7 @@ def render_chess_game() -> None:
                 st.error(msg)
             else:
                 st.info(msg)
+            st.session_state.ch_show_save = True
         else:
             turn_lbl = "Your turn" if board.turn == player_color else "AI thinking…"
             chk_lbl = " • **CHECK**" if board.is_check() else ""
@@ -477,6 +484,7 @@ def render_chess_game() -> None:
                     st.session_state.ch_reason = ""
                     st.session_state.ch_pgn_res = "*"
                     st.session_state.ch_saved = False
+                    st.session_state.ch_show_save = False
                 if board.turn == player_color and len(board.move_stack) >= 2:
                     board.pop()
                     board.pop()
@@ -503,30 +511,32 @@ def render_chess_game() -> None:
         with st.expander("Move List / PGN", expanded=False):
             st.code(pgn_text, language="text")
 
-        if result:
-            st.divider()
-            if st.session_state.ch_saved:
-                st.success("Match saved to `Game_History`.")
-            else:
-                with st.form("ch_save_form"):
-                    blunder = st.text_input("Key Blunder (optional)", key="ch_blunder")
-                    lesson = st.text_input("Lesson / Takeaway (optional)", key="ch_lesson")
-                    if st.form_submit_button("Save Match to Game_History", type="primary", use_container_width=True):
-                        moves_str = f"{board.fullmove_number} moves ({st.session_state.ch_pgn_res})"
-                        if append_row(
-                            "Game_History",
-                            {
-                                "ID": make_id("GM"),
-                                "Date": today_iso(),
-                                "Game": "Chess",
-                                "Difficulty": diff,
-                                "Result": result,
-                                "Score_Or_Moves": moves_str,
-                                "Key_Blunder": blunder.strip(),
-                                "Lesson": lesson.strip(),
-                                "PGN_Or_Meta": pgn_text,
-                            },
-                        ):
-                            st.session_state.ch_saved = True
-                            st.toast("Chess match saved!")
-                            st.rerun()
+    if st.session_state.get("ch_show_save"):
+        st.divider()
+        if st.session_state.ch_saved:
+            st.success("Match saved to `Game_History`.")
+        else:
+            res_val = st.session_state.ch_result or "Completed"
+            moves_str = f"{board.fullmove_number} moves ({st.session_state.ch_pgn_res})"
+            with st.form("ch_save_form"):
+                st.caption(f"Saving to `Game_History` as **{res_val}** ({moves_str})")
+                blunder = st.text_input("Key Blunder (optional)", key="ch_blunder")
+                lesson = st.text_input("Lesson / Takeaway (optional)", key="ch_lesson")
+                if st.form_submit_button("Save Match to Game_History", type="primary", use_container_width=True):
+                    if append_row(
+                        "Game_History",
+                        {
+                            "ID": make_id("GM"),
+                            "Date": today_iso(),
+                            "Game": "Chess",
+                            "Difficulty": diff,
+                            "Result": res_val,
+                            "Score_Or_Moves": moves_str,
+                            "Key_Blunder": blunder.strip(),
+                            "Lesson": lesson.strip(),
+                            "PGN_Or_Meta": pgn_text,
+                        },
+                    ):
+                        st.session_state.ch_saved = True
+                        st.toast("Chess match saved for analysis!")
+                        st.rerun()
