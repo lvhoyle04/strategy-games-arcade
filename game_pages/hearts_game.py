@@ -3,7 +3,13 @@ import random
 import streamlit as st
 
 from data_store import append_row, make_id, today_iso
-from ui_kit import render_action_toolbar, render_card_html, render_felt_table, render_hand_fan
+from ui_kit import (
+    render_action_toolbar,
+    render_felt_table,
+    render_hand_fan,
+    render_practice_hands,
+    render_trick_history,
+)
 
 SUITS = ["C", "D", "S", "H"]
 SUIT_SYM = {"C": "♣", "D": "♦", "S": "♠", "H": "♥"}
@@ -150,6 +156,7 @@ def _deal_hearts_hand() -> None:
     st.session_state.ht_taken = [[], [], [], []]
     st.session_state.ht_trick = []
     st.session_state.ht_last_trick = []
+    st.session_state.ht_trick_log = []
     st.session_state.ht_trick_no = 0
     st.session_state.ht_broken = False
     st.session_state.ht_pass_sel = []
@@ -173,10 +180,18 @@ def _start_first_trick() -> None:
 
 
 def _resolve_trick() -> None:
+    rules = st.session_state.ht_rules
     trick = st.session_state.ht_trick
     led_suit = trick[0][1][-1]
     win_seat, _ = max((item for item in trick if item[1][-1] == led_suit), key=lambda item: RVAL[item[1][:-1]])
     st.session_state.ht_taken[win_seat].extend(c for _, c in trick)
+    pts = sum(_card_pts(c, rules) for _, c in trick)
+    st.session_state.ht_trick_log.append({
+        "trick_no": st.session_state.ht_trick_no + 1,
+        "winner": win_seat,
+        "cards": dict(trick),
+        "extra": f"{pts:+d} pts",
+    })
     st.session_state.ht_last_trick = list(trick)
     st.session_state.ht_trick = []
     st.session_state.ht_trick_no += 1
@@ -365,7 +380,6 @@ def render_hearts_game() -> None:
     target_pts = 50 if rules.get("quick_50") else 100
     st.caption(f"Lowest score wins (ends at **{target_pts}** pts) • Active rules: **{', '.join(active_variants) if active_variants else 'Standard'}**")
 
-    # Poker-style oval felt table
     names = ["You (South)", "West AI", "North AI", "East AI"]
     metas = [
         f"{st.session_state.ht_scores[i]} pts (Hand: {sum(_card_pts(c, rules) for c in st.session_state.ht_taken[i]):+d})"
@@ -387,13 +401,11 @@ def render_hearts_game() -> None:
         active_seat=st.session_state.ht_turn if phase == "play" else None,
     )
 
-    if st.session_state.ht_last_trick and phase == "play":
-        last_line = " • ".join(f"{names[s].split()[0]}: {_card_str(c)}" for s, c in st.session_state.ht_last_trick)
-        st.caption(f"Previous trick: {last_line}")
+    render_trick_history(st.session_state.get("ht_trick_log", []), names, title="Hearts Hand Ledger")
+    render_practice_hands(st.session_state.ht_hands, names, "ht")
 
     my_hand = st.session_state.ht_hands[0]
 
-    # --- PASS PHASE ---
     if phase == "pass":
         pdir = st.session_state.ht_pass_dir
         sel = st.session_state.ht_pass_sel
@@ -472,7 +484,6 @@ def render_hearts_game() -> None:
             st.error(f"**Match Over — You Lost.** ({score_line})")
         st.session_state.ht_show_save = True
 
-    # --- SAVE FOR ANALYSIS FORM (works at end OR mid-match!) ---
     if st.session_state.get("ht_show_save"):
         st.divider()
         if st.session_state.ht_saved:
