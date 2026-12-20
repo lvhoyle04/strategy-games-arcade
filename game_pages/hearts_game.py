@@ -1,4 +1,3 @@
-import html
 import random
 import streamlit as st
 
@@ -8,7 +7,6 @@ from ui_kit import (
     render_felt_table,
     render_hand_fan,
     render_practice_hands,
-    render_trick_history,
 )
 
 SUITS = ["C", "D", "S", "H"]
@@ -381,10 +379,8 @@ def render_hearts_game() -> None:
     st.caption(f"Lowest score wins (ends at **{target_pts}** pts) • Active rules: **{', '.join(active_variants) if active_variants else 'Standard'}**")
 
     names = ["You (South)", "West AI", "North AI", "East AI"]
-    metas = [
-        f"{st.session_state.ht_scores[i]} pts (Hand: {sum(_card_pts(c, rules) for c in st.session_state.ht_taken[i]):+d})"
-        for i in range(4)
-    ]
+    scores_txt = [f"{st.session_state.ht_scores[i]} pts" for i in range(4)]
+    metas = [f"Hand: {sum(_card_pts(c, rules) for c in st.session_state.ht_taken[i]):+d}" for i in range(4)]
     counts = [len(st.session_state.ht_hands[i]) for i in range(4)]
     trick_map = {seat: card for seat, card in st.session_state.ht_trick}
     center_lbl = (
@@ -392,16 +388,19 @@ def render_hearts_game() -> None:
         if phase == "pass"
         else f"TRICK {st.session_state.ht_trick_no + 1}/13 • {'💔 BROKEN' if st.session_state.ht_broken else 'UNBROKEN'}"
     )
+    show_all = st.toggle("Show All Dealt Rounds on Felt", value=False, key="ht_all_rounds")
     render_felt_table(
         seat_names=names,
+        seat_scores=scores_txt,
         seat_metas=metas,
         card_counts=counts,
         trick_map=trick_map,
         center_label=center_lbl,
         active_seat=st.session_state.ht_turn if phase == "play" else None,
+        rounds_spread=st.session_state.get("ht_trick_log", []),
+        show_all_rounds=show_all,
     )
 
-    render_trick_history(st.session_state.get("ht_trick_log", []), names, title="Hearts Hand Ledger")
     render_practice_hands(st.session_state.ht_hands, names, "ht")
 
     my_hand = st.session_state.ht_hands[0]
