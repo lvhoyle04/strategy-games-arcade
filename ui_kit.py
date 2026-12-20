@@ -425,4 +425,4 @@ def render_action_toolbar(prefix: str, can_discard: bool = True) -> tuple[bool, 
             disabled=not can_discard,
             use_container_width=True,
         )
-    return end_clicked, save_early_clicked
+    return end_clicked, save_clicked
