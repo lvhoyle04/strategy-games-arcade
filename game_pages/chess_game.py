@@ -8,7 +8,6 @@ import streamlit as st
 
 from data_store import append_row, make_id, today_iso
 
-
 PIECE_VALUES = {
     chess.PAWN: 100,
     chess.KNIGHT: 320,
@@ -18,7 +17,8 @@ PIECE_VALUES = {
     chess.KING: 20000,
 }
 
-# Tables written from rank 8 (top) to rank 1 (bottom); White uses square_mirror(sq)
+KOTH_SQUARES = {chess.D4, chess.E4, chess.D5, chess.E5}
+
 PAWN_PST = [
     0, 0, 0, 0, 0, 0, 0, 0,
     50, 50, 50, 50, 50, 50, 50, 50,
@@ -101,19 +101,58 @@ class _SearchTimeout(Exception):
     pass
 
 
-def _evaluate_white(board: chess.Board) -> int:
+def _active_rules_list(rules: dict) -> list[str]:
+    out = []
+    if rules.get("chess960"):
+        out.append("Chess960 (Fischer Random)")
+    if rules.get("koth"):
+        out.append("King of the Hill")
+    if rules.get("three_check"):
+        out.append("Three-Check")
+    if rules.get("no_castling"):
+        out.append("No Castling")
+    return out
+
+
+def _count_checks_given(board: chess.Board) -> tuple[int, int]:
+    tmp = chess.Board(board.root().fen(), chess960=board.chess960)
+    w_chk = b_chk = 0
+    for mv in board.move_stack:
+        mover = tmp.turn
+        tmp.push(mv)
+        if tmp.is_check():
+            if mover == chess.WHITE:
+                w_chk += 1
+            else:
+                b_chk += 1
+    return w_chk, b_chk
+
+
+def _king_dist_to_hill(sq: int | None) -> int:
+    if sq is None:
+        return 7
+    f, r = chess.square_file(sq), chess.square_rank(sq)
+    return min(max(abs(f - chess.square_file(h)), abs(r - chess.square_rank(h))) for h in KOTH_SQUARES)
+
+
+def _evaluate_white(board: chess.Board, rules: dict, w_chk: int, b_chk: int) -> int:
     score = 0
     for sq, piece in board.piece_map().items():
         val = PIECE_VALUES[piece.piece_type]
         pst = PST_MAP[piece.piece_type]
         if piece.color == chess.WHITE:
-            score += val + pst[chess.square_mirror(sq)]
+            score += val + (0 if (rules.get("koth") and piece.piece_type == chess.KING) else pst[chess.square_mirror(sq)])
         else:
-            score -= val + pst[sq]
+            score -= val + (0 if (rules.get("koth") and piece.piece_type == chess.KING) else pst[sq])
+
+    if rules.get("koth"):
+        score += (_king_dist_to_hill(board.king(chess.BLACK)) - _king_dist_to_hill(board.king(chess.WHITE))) * 35
+    if rules.get("three_check"):
+        score += (w_chk - b_chk) * 180
     return score
 
 
-def _move_order_score(board: chess.Board, move: chess.Move) -> int:
+def _move_order_score(board: chess.Board, move: chess.Move, rules: dict) -> int:
     sc = 0
     if board.is_capture(move):
         victim = board.piece_at(move.to_square)
@@ -124,29 +163,47 @@ def _move_order_score(board: chess.Board, move: chess.Move) -> int:
     if move.promotion:
         sc += 9000 + PIECE_VALUES.get(move.promotion, 0)
     if board.gives_check(move):
-        sc += 500
+        sc += 2500 if rules.get("three_check") else 500
+    if rules.get("koth") and move.to_square in KOTH_SQUARES:
+        pc = board.piece_at(move.from_square)
+        if pc and pc.piece_type == chess.KING:
+            sc += 20000
     return sc
 
 
-def _negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, deadline: float) -> int:
+def _negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, deadline: float, rules: dict, w_chk: int, b_chk: int) -> int:
     if time.monotonic() > deadline:
         raise _SearchTimeout()
+    if rules.get("koth"):
+        # Previous mover won by stepping onto the hill
+        if board.king(not board.turn) in KOTH_SQUARES:
+            return -MATE_SCORE + ply
+    if rules.get("three_check"):
+        if w_chk >= 3 or b_chk >= 3:
+            return -MATE_SCORE + ply
     if board.is_checkmate():
         return -MATE_SCORE + ply
     if board.is_stalemate() or board.is_insufficient_material() or board.is_seventyfive_moves() or board.is_fivefold_repetition():
         return 0
     if depth == 0:
-        ev = _evaluate_white(board)
+        ev = _evaluate_white(board, rules, w_chk, b_chk)
         return ev if board.turn == chess.WHITE else -ev
 
-    moves = sorted(board.legal_moves, key=lambda m: _move_order_score(board, m), reverse=True)
+    moves = sorted(board.legal_moves, key=lambda m: _move_order_score(board, m, rules), reverse=True)
     best = -MATE_SCORE - 1
     for mv in moves:
+        mover = board.turn
         board.push(mv)
-        score = -_negamax(board, depth - 1, -beta, -alpha, ply + 1, deadline)
+        nw, nb = w_chk, b_chk
+        if rules.get("three_check") and board.is_check():
+            if mover == chess.WHITE:
+                nw += 1
+            else:
+                nb += 1
+        sc = -_negamax(board, depth - 1, -beta, -alpha, ply + 1, deadline, rules, nw, nb)
         board.pop()
-        if score > best:
-            best = score
+        if sc > best:
+            best = sc
         if best > alpha:
             alpha = best
         if alpha >= beta:
@@ -154,35 +211,40 @@ def _negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, de
     return best
 
 
-def _choose_ai_move(board: chess.Board, difficulty: str) -> chess.Move | None:
+def _choose_ai_move(board: chess.Board, difficulty: str, rules: dict) -> chess.Move | None:
     legal = list(board.legal_moves)
     if not legal:
         return None
-
     if difficulty == "Easy":
         captures = [m for m in legal if board.is_capture(m)]
         if captures and random.random() < 0.45:
             return random.choice(captures)
         return random.choice(legal)
 
+    w_chk, b_chk = _count_checks_given(board)
     target_depth = 2 if difficulty == "Medium" else 3
-    deadline = time.monotonic() + (1.0 if difficulty == "Medium" else 1.6)
+    deadline = time.monotonic() + (1.0 if difficulty == "Medium" else 1.5)
     best_move = legal[0]
 
     for depth in range(1, target_depth + 1):
         try:
-            moves = sorted(legal, key=lambda m: _move_order_score(board, m), reverse=True)
+            moves = sorted(legal, key=lambda m: _move_order_score(board, m, rules), reverse=True)
             iter_best = moves[0]
             iter_score = -MATE_SCORE - 10
-            alpha = -MATE_SCORE - 10
-            beta = MATE_SCORE + 10
+            alpha, beta = -MATE_SCORE - 10, MATE_SCORE + 10
             for mv in moves:
+                mover = board.turn
                 board.push(mv)
-                sc = -_negamax(board, depth - 1, -beta, -alpha, 1, deadline)
+                nw, nb = w_chk, b_chk
+                if rules.get("three_check") and board.is_check():
+                    if mover == chess.WHITE:
+                        nw += 1
+                    else:
+                        nb += 1
+                sc = -_negamax(board, depth - 1, -beta, -alpha, 1, deadline, rules, nw, nb)
                 board.pop()
                 if sc > iter_score:
-                    iter_score = sc
-                    iter_best = mv
+                    iter_score, iter_best = sc, mv
                 if sc > alpha:
                     alpha = sc
             best_move = iter_best
@@ -191,14 +253,16 @@ def _choose_ai_move(board: chess.Board, difficulty: str) -> chess.Move | None:
     return best_move
 
 
-def _render_board_img(board: chess.Board, orientation: bool) -> None:
+def _render_board_img(board: chess.Board, orientation: bool, rules: dict) -> None:
     last_mv = board.move_stack[-1] if board.move_stack else None
     check_sq = board.king(board.turn) if board.is_check() else None
+    fill_map = {sq: "#22C55E44" for sq in KOTH_SQUARES} if rules.get("koth") else {}
     svg = chess.svg.board(
         board=board,
         size=440,
         lastmove=last_mv,
         check=check_sq,
+        fill=fill_map,
         orientation=orientation,
         colors={
             "square light": "#CBD5E1",
@@ -218,13 +282,18 @@ def _render_board_img(board: chess.Board, orientation: bool) -> None:
     )
 
 
-def _build_pgn(board: chess.Board, white_name: str, black_name: str, result_code: str) -> str:
+def _build_pgn(board: chess.Board, white_name: str, black_name: str, result_code: str, rules: dict) -> str:
     game = chess.pgn.Game()
     game.headers["Event"] = "Strategy Games Arcade"
     game.headers["Date"] = today_iso().replace("-", ".")
     game.headers["White"] = white_name
     game.headers["Black"] = black_name
     game.headers["Result"] = result_code
+    variants = _active_rules_list(rules)
+    game.headers["Variant"] = ", ".join(variants) if variants else "Standard"
+    if board.chess960:
+        game.headers["SetUp"] = "1"
+        game.headers["FEN"] = board.root().fen()
     node = game
     for mv in board.move_stack:
         node = node.add_variation(mv)
@@ -232,32 +301,65 @@ def _build_pgn(board: chess.Board, white_name: str, black_name: str, result_code
 
 
 def _init_chess_state() -> None:
-    if "ch_board" not in st.session_state:
+    if "ch_board" not in st.session_state or "ch_rules" not in st.session_state:
         st.session_state.ch_board = chess.Board()
         st.session_state.ch_color = chess.WHITE
         st.session_state.ch_diff = "Medium"
-        st.session_state.ch_result = None  # "Win", "Loss", "Draw"
+        st.session_state.ch_rules = {
+            "chess960": False,
+            "koth": False,
+            "three_check": False,
+            "no_castling": False,
+        }
+        st.session_state.ch_result = None
         st.session_state.ch_reason = ""
         st.session_state.ch_pgn_res = "*"
         st.session_state.ch_saved = False
 
 
-def _start_new_game(color: bool, diff: str) -> None:
-    b = chess.Board()
+def _start_new_game(color: bool, diff: str, rules: dict) -> None:
+    if rules.get("chess960"):
+        pos = random.choice([i for i in range(960) if i != 518])
+        b = chess.Board.from_chess960_pos(pos)
+    else:
+        b = chess.Board()
+    if rules.get("no_castling"):
+        b.set_castling_fen("-")
+
     st.session_state.ch_board = b
     st.session_state.ch_color = color
     st.session_state.ch_diff = diff
+    st.session_state.ch_rules = dict(rules)
     st.session_state.ch_result = None
     st.session_state.ch_reason = ""
     st.session_state.ch_pgn_res = "*"
     st.session_state.ch_saved = False
     if color == chess.BLACK:
-        ai_mv = _choose_ai_move(b, diff)
+        ai_mv = _choose_ai_move(b, diff, rules)
         if ai_mv:
             b.push(ai_mv)
+            _check_terminal(b, color, rules)
 
 
-def _check_terminal(board: chess.Board, player_color: bool) -> None:
+def _check_terminal(board: chess.Board, player_color: bool, rules: dict) -> None:
+    if rules.get("koth"):
+        wk, bk = board.king(chess.WHITE), board.king(chess.BLACK)
+        winner = chess.WHITE if wk in KOTH_SQUARES else (chess.BLACK if bk in KOTH_SQUARES else None)
+        if winner is not None:
+            st.session_state.ch_result = "Win" if winner == player_color else "Loss"
+            st.session_state.ch_pgn_res = "1-0" if winner == chess.WHITE else "0-1"
+            st.session_state.ch_reason = "King of the Hill — king reached the center!"
+            return
+
+    if rules.get("three_check"):
+        w_chk, b_chk = _count_checks_given(board)
+        if w_chk >= 3 or b_chk >= 3:
+            winner = chess.WHITE if w_chk >= 3 else chess.BLACK
+            st.session_state.ch_result = "Win" if winner == player_color else "Loss"
+            st.session_state.ch_pgn_res = "1-0" if winner == chess.WHITE else "0-1"
+            st.session_state.ch_reason = "Three-Check — 3rd check delivered!"
+            return
+
     if not board.is_game_over():
         return
     outcome = board.outcome()
@@ -280,9 +382,19 @@ def render_chess_game() -> None:
     board: chess.Board = st.session_state.ch_board
     player_color: bool = st.session_state.ch_color
     diff: str = st.session_state.ch_diff
+    rules: dict = st.session_state.ch_rules
     player_name = st.session_state.get("arc_user", "Player")
 
-    c_top1, c_top2, c_top3 = st.columns([1.2, 1.2, 1.1])
+    with st.expander("⚙️ House Rules & Alternate Variants (toggle before starting a new game)", expanded=False):
+        r1, r2 = st.columns(2)
+        with r1:
+            v_960 = st.checkbox("Chess960 (Fischer Random)", value=rules["chess960"], help="Randomizes back-rank pieces symmetrically at start (supports Chess960 castling).", key="ch_r_960")
+            v_koth = st.checkbox("King of the Hill (d4/e4/d5/e5)", value=rules["koth"], help="Highlights the 4 center squares in green; moving your king there wins instantly.", key="ch_r_koth")
+        with r2:
+            v_3c = st.checkbox("Three-Check", value=rules["three_check"], help="First side to put the opponent's king in check 3 times wins.", key="ch_r_3c")
+            v_nc = st.checkbox("No Castling", value=rules["no_castling"], help="Removes castling rights for both sides from Move 1.", key="ch_r_nc")
+
+    c_top1, c_top2, c_top3 = st.columns([1.2, 1.2, 1.2])
     with c_top1:
         pick_color = st.selectbox("Play As", ["White", "Black"], index=0 if player_color == chess.WHITE else 1, key="ch_cfg_col")
     with c_top2:
@@ -290,16 +402,21 @@ def render_chess_game() -> None:
     with c_top3:
         st.write("")
         st.write("")
-        if st.button("New Game", type="primary", use_container_width=True, key="ch_new_btn"):
-            _start_new_game(chess.WHITE if pick_color == "White" else chess.BLACK, pick_diff)
+        if st.button("New Game (Apply Rules)", type="primary", use_container_width=True, key="ch_new_btn"):
+            new_rules = {"chess960": v_960, "koth": v_koth, "three_check": v_3c, "no_castling": v_nc}
+            _start_new_game(chess.WHITE if pick_color == "White" else chess.BLACK, pick_diff, new_rules)
             st.rerun()
+
+    active_variants = _active_rules_list(rules)
+    st.caption(f"Active rules: **{', '.join(active_variants) if active_variants else 'Standard'}**")
 
     col_board, col_side = st.columns([1.3, 1])
     with col_board:
-        _render_board_img(board, orientation=player_color)
+        _render_board_img(board, orientation=player_color, rules=rules)
 
     with col_side:
         result = st.session_state.ch_result
+        w_chk, b_chk = _count_checks_given(board)
         if result:
             msg = f"**{result}** — {st.session_state.ch_reason}"
             if result == "Win":
@@ -313,6 +430,9 @@ def render_chess_game() -> None:
             chk_lbl = " • **CHECK**" if board.is_check() else ""
             st.markdown(f"**Move {board.fullmove_number}** • {turn_lbl}{chk_lbl}")
             st.caption(f"Side: {'White' if player_color == chess.WHITE else 'Black'} • Difficulty: {diff}")
+
+        if rules.get("three_check"):
+            st.info(f"Checks given — White: **{w_chk}/3** • Black: **{b_chk}/3**")
 
         if not result and board.turn == player_color:
             san_map = {board.san(m): m for m in board.legal_moves}
@@ -340,12 +460,12 @@ def render_chess_game() -> None:
 
                 if chosen_mv is not None:
                     board.push(chosen_mv)
-                    _check_terminal(board, player_color)
+                    _check_terminal(board, player_color, rules)
                     if not st.session_state.ch_result:
-                        ai_mv = _choose_ai_move(board, diff)
+                        ai_mv = _choose_ai_move(board, diff, rules)
                         if ai_mv:
                             board.push(ai_mv)
-                            _check_terminal(board, player_color)
+                            _check_terminal(board, player_color, rules)
                     st.rerun()
 
         b1, b2, b3 = st.columns(3)
@@ -353,7 +473,6 @@ def render_chess_game() -> None:
             can_undo = len(board.move_stack) >= 2 or (player_color == chess.WHITE and len(board.move_stack) == 1)
             if st.button("Undo Turn", disabled=not can_undo, use_container_width=True, key="ch_undo"):
                 if st.session_state.ch_result:
-                    # Revert resignation / final state cleanly
                     st.session_state.ch_result = None
                     st.session_state.ch_reason = ""
                     st.session_state.ch_pgn_res = "*"
@@ -379,7 +498,7 @@ def render_chess_game() -> None:
 
         white_name = player_name if player_color == chess.WHITE else f"Arcade AI ({diff})"
         black_name = f"Arcade AI ({diff})" if player_color == chess.WHITE else player_name
-        pgn_text = _build_pgn(board, white_name, black_name, st.session_state.ch_pgn_res)
+        pgn_text = _build_pgn(board, white_name, black_name, st.session_state.ch_pgn_res, rules)
 
         with st.expander("Move List / PGN", expanded=False):
             st.code(pgn_text, language="text")
