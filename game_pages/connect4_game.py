@@ -4,6 +4,7 @@ import time
 import streamlit as st
 
 from data_store import append_row, make_id, today_iso
+from ui_kit import render_action_toolbar
 
 EMPTY, HUMAN, AI = 0, 1, 2
 
@@ -143,7 +144,6 @@ def _minimax(board: list[list[int]], depth: int, alpha: float, beta: float, maxi
         val = -math.inf
         for act in actions:
             nb = _apply_action(board, act, AI)
-            # If PopOut creates simultaneous lines, mover (AI) wins
             if _find_win(nb, AI, connect_n, wrap):
                 sc = 100000 + depth
             else:
@@ -230,11 +230,12 @@ def _init_c4_state() -> None:
         st.session_state.c4_rules = {"five_in_row": False, "wrap_around": False, "popout": False}
         st.session_state.c4_board = _new_board(6, 7)
         st.session_state.c4_diff = "Medium"
-        st.session_state.c4_history = []  # list of (prev_board_snapshot, action_label, piece)
+        st.session_state.c4_history = []
         st.session_state.c4_last_cell = None
         st.session_state.c4_win_cells = set()
         st.session_state.c4_result = None
         st.session_state.c4_saved = False
+        st.session_state.c4_show_save = False
 
 
 def _reset_c4(diff: str, ai_first: bool, rules: dict) -> None:
@@ -256,6 +257,7 @@ def _reset_c4(diff: str, ai_first: bool, rules: dict) -> None:
     st.session_state.c4_win_cells = set()
     st.session_state.c4_result = None
     st.session_state.c4_saved = False
+    st.session_state.c4_show_save = False
 
 
 def _execute_human_turn(kind: str, col: int) -> None:
@@ -277,7 +279,6 @@ def _execute_human_turn(kind: str, col: int) -> None:
         st.session_state.c4_last_cell = (len(board) - 1, col)
     st.session_state.c4_history.append((snap_h, f"{kind}{col + 1}", HUMAN))
 
-    # Mover wins first if PopOut creates simultaneous lines
     hu_win = _find_win(board, HUMAN, connect_n, wrap)
     ai_win_after_pop = _find_win(board, AI, connect_n, wrap) if kind == "P" else None
     if hu_win:
@@ -326,11 +327,11 @@ def render_connect4_game() -> None:
     with st.expander("⚙️ House Rules & Alternate Variants (toggle before starting a new game)", expanded=False):
         r1, r2, r3 = st.columns(3)
         with r1:
-            v_5 = st.checkbox("5-in-a-Row (8×7 Grid)", value=rules["five_in_row"], help="Expands the board to 8 columns × 7 rows and requires 5 connected discs to win.", key="c4_r_5")
+            v_5 = st.checkbox("5-in-a-Row (8×7 Grid)", value=rules["five_in_row"], key="c4_r_5")
         with r2:
-            v_wrap = st.checkbox("Wrap-Around Columns", value=rules["wrap_around"], help="Left and right board edges connect horizontally and diagonally.", key="c4_r_wrap")
+            v_wrap = st.checkbox("Wrap-Around Columns", value=rules["wrap_around"], key="c4_r_wrap")
         with r3:
-            v_pop = st.checkbox("PopOut (Pop Bottom Disc)", value=rules["popout"], help="Lets either player pop out one of their own bottom discs instead of dropping.", key="c4_r_pop")
+            v_pop = st.checkbox("PopOut (Pop Bottom Disc)", value=rules["popout"], key="c4_r_pop")
 
     c1, c2, c3, c4 = st.columns([1.2, 1.2, 1.2, 1.0])
     with c1:
@@ -358,7 +359,16 @@ def render_connect4_game() -> None:
             st.session_state.c4_win_cells = set()
             st.session_state.c4_result = None
             st.session_state.c4_saved = False
+            st.session_state.c4_show_save = False
             st.rerun()
+
+    discard_clicked, save_early_clicked = render_action_toolbar("c4", can_discard=(len(hist) > 0 or bool(result)))
+    if discard_clicked:
+        _reset_c4(diff, False, rules)
+        st.toast("Connect 4 game discarded & reset.")
+        st.rerun()
+    if save_early_clicked:
+        st.session_state.c4_show_save = True
 
     active_variants = _active_rules_list(rules)
     st.caption(
@@ -368,10 +378,13 @@ def render_connect4_game() -> None:
 
     if result == "Win":
         st.success(f"{connect_n} in a row — **You Win** in {len(hist)} plies!")
+        st.session_state.c4_show_save = True
     elif result == "Loss":
         st.error(f"{connect_n} in a row — **AI Wins** in {len(hist)} plies.")
+        st.session_state.c4_show_save = True
     elif result == "Draw":
         st.info("No legal moves remaining — **Draw**.")
+        st.session_state.c4_show_save = True
 
     _, mid, _ = st.columns([0.8, 2.6, 0.8])
     with mid:
@@ -394,12 +407,14 @@ def render_connect4_game() -> None:
                         _execute_human_turn("P", col)
                         st.rerun()
 
-    if result:
+    if st.session_state.get("c4_show_save"):
         st.divider()
         if st.session_state.c4_saved:
             st.success("Match saved to `Game_History`.")
         else:
+            res_val = result or "Completed"
             with st.form("c4_save_form"):
+                st.caption(f"Saving to `Game_History` as **{res_val}** ({len(hist)} plies)")
                 blunder = st.text_input("Key Blunder (optional)", key="c4_blunder")
                 lesson = st.text_input("Lesson / Takeaway (optional)", key="c4_lesson")
                 if st.form_submit_button("Save Match to Game_History", type="primary", use_container_width=True):
@@ -412,7 +427,7 @@ def render_connect4_game() -> None:
                             "Date": today_iso(),
                             "Game": "Connect 4",
                             "Difficulty": diff,
-                            "Result": result,
+                            "Result": res_val,
                             "Score_Or_Moves": f"{len(hist)} plies",
                             "Key_Blunder": blunder.strip(),
                             "Lesson": lesson.strip(),
@@ -420,5 +435,5 @@ def render_connect4_game() -> None:
                         },
                     ):
                         st.session_state.c4_saved = True
-                        st.toast("Connect 4 match saved!")
+                        st.toast("Connect 4 match saved for analysis!")
                         st.rerun()
