@@ -5,210 +5,334 @@ import streamlit as st
 
 from data_store import append_row, make_id, today_iso
 
-ROWS, COLS = 6, 7
 EMPTY, HUMAN, AI = 0, 1, 2
-COL_ORDER = [3, 2, 4, 1, 5, 0, 6]
 
 
-def _new_board() -> list[list[int]]:
-    return [[EMPTY] * COLS for _ in range(ROWS)]
+def _board_dims(rules: dict) -> tuple[int, int, int]:
+    if rules.get("five_in_row"):
+        return 7, 8, 5
+    return 6, 7, 4
 
 
-def _valid_cols(board: list[list[int]]) -> list[int]:
-    return [c for c in COL_ORDER if board[0][c] == EMPTY]
+def _col_order(cols: int) -> list[int]:
+    center = cols // 2
+    return sorted(range(cols), key=lambda c: abs(c - center))
+
+
+def _new_board(rows: int, cols: int) -> list[list[int]]:
+    return [[EMPTY] * cols for _ in range(rows)]
+
+
+def _copy_board(board: list[list[int]]) -> list[list[int]]:
+    return [row[:] for row in board]
+
+
+def _valid_drops(board: list[list[int]]) -> list[int]:
+    return [c for c in _col_order(len(board[0])) if board[0][c] == EMPTY]
+
+
+def _valid_pops(board: list[list[int]], piece: int, rules: dict) -> list[int]:
+    if not rules.get("popout"):
+        return []
+    rows, cols = len(board), len(board[0])
+    return [c for c in range(cols) if board[rows - 1][c] == piece]
 
 
 def _drop(board: list[list[int]], col: int, piece: int) -> int:
-    for r in range(ROWS - 1, -1, -1):
+    for r in range(len(board) - 1, -1, -1):
         if board[r][col] == EMPTY:
             board[r][col] = piece
             return r
     return -1
 
 
-def _undo_col(board: list[list[int]], col: int) -> None:
-    for r in range(ROWS):
-        if board[r][col] != EMPTY:
-            board[r][col] = EMPTY
-            return
+def _pop(board: list[list[int]], col: int, piece: int) -> bool:
+    rows = len(board)
+    if board[rows - 1][col] != piece:
+        return False
+    for r in range(rows - 1, 0, -1):
+        board[r][col] = board[r - 1][col]
+    board[0][col] = EMPTY
+    return True
 
 
-def _find_win(board: list[list[int]], piece: int):
-    for r in range(ROWS):
-        for c in range(COLS - 3):
-            if all(board[r][c + i] == piece for i in range(4)):
-                return [(r, c + i) for i in range(4)]
-    for r in range(ROWS - 3):
-        for c in range(COLS):
-            if all(board[r + i][c] == piece for i in range(4)):
-                return [(r + i, c) for i in range(4)]
-    for r in range(ROWS - 3):
-        for c in range(COLS - 3):
-            if all(board[r + i][c + i] == piece for i in range(4)):
-                return [(r + i, c + i) for i in range(4)]
-    for r in range(3, ROWS):
-        for c in range(COLS - 3):
-            if all(board[r - i][c + i] == piece for i in range(4)):
-                return [(r - i, c + i) for i in range(4)]
+def _find_win(board: list[list[int]], piece: int, connect_n: int, wrap: bool):
+    rows, cols = len(board), len(board[0])
+    dirs = [(0, 1), (1, 0), (1, 1), (-1, 1)]
+    for r in range(rows):
+        for c in range(cols):
+            if board[r][c] != piece:
+                continue
+            for dr, dc in dirs:
+                cells = []
+                seen = set()
+                for k in range(connect_n):
+                    nr = r + dr * k
+                    nc = (c + dc * k) % cols if wrap else c + dc * k
+                    if 0 <= nr < rows and 0 <= nc < cols and (nr, nc) not in seen and board[nr][nc] == piece:
+                        cells.append((nr, nc))
+                        seen.add((nr, nc))
+                    else:
+                        break
+                if len(cells) == connect_n:
+                    return cells
     return None
 
 
-def _score_window(w: list[int], piece: int) -> int:
+def _score_window(w: list[int], piece: int, connect_n: int) -> int:
     opp = HUMAN if piece == AI else AI
     pc = w.count(piece)
     oc = w.count(opp)
     ec = w.count(EMPTY)
-    if pc == 4:
+    if pc == connect_n:
         return 1000
-    if pc == 3 and ec == 1:
-        return 12
-    if pc == 2 and ec == 2:
+    if pc == connect_n - 1 and ec == 1:
+        return 14
+    if pc == connect_n - 2 and ec == 2:
         return 4
-    if oc == 3 and ec == 1:
-        return -15
+    if oc == connect_n - 1 and ec == 1:
+        return -18
     return 0
 
 
-def _evaluate(board: list[list[int]]) -> int:
-    score = sum(3 for r in range(ROWS) if board[r][COLS // 2] == AI)
-    score -= sum(3 for r in range(ROWS) if board[r][COLS // 2] == HUMAN)
-    for r in range(ROWS):
-        for c in range(COLS - 3):
-            score += _score_window([board[r][c + i] for i in range(4)], AI)
-    for r in range(ROWS - 3):
-        for c in range(COLS):
-            score += _score_window([board[r + i][c] for i in range(4)], AI)
-    for r in range(ROWS - 3):
-        for c in range(COLS - 3):
-            score += _score_window([board[r + i][c + i] for i in range(4)], AI)
-    for r in range(3, ROWS):
-        for c in range(COLS - 3):
-            score += _score_window([board[r - i][c + i] for i in range(4)], AI)
+def _evaluate(board: list[list[int]], connect_n: int, wrap: bool) -> int:
+    rows, cols = len(board), len(board[0])
+    mid = cols // 2
+    score = sum(3 for r in range(rows) if board[r][mid] == AI) - sum(3 for r in range(rows) if board[r][mid] == HUMAN)
+    dirs = [(0, 1), (1, 0), (1, 1), (-1, 1)]
+    for r in range(rows):
+        for c in range(cols):
+            for dr, dc in dirs:
+                end_r = r + dr * (connect_n - 1)
+                end_c = c + dc * (connect_n - 1)
+                if not (0 <= end_r < rows):
+                    continue
+                if not wrap and not (0 <= end_c < cols):
+                    continue
+                window = [board[r + dr * k][(c + dc * k) % cols if wrap else c + dc * k] for k in range(connect_n)]
+                score += _score_window(window, AI, connect_n)
     return score
 
 
-def _minimax(board, depth: int, alpha: float, beta: float, maximizing: bool, deadline: float):
-    if _find_win(board, AI):
+def _apply_action(board: list[list[int]], action: tuple[str, int], piece: int) -> list[list[int]]:
+    nb = _copy_board(board)
+    kind, col = action
+    if kind == "D":
+        _drop(nb, col, piece)
+    else:
+        _pop(nb, col, piece)
+    return nb
+
+
+def _minimax(board: list[list[int]], depth: int, alpha: float, beta: float, maximizing: bool, deadline: float, rules: dict, connect_n: int):
+    wrap = bool(rules.get("wrap_around"))
+    if _find_win(board, AI, connect_n, wrap):
         return 100000 + depth, None
-    if _find_win(board, HUMAN):
+    if _find_win(board, HUMAN, connect_n, wrap):
         return -100000 - depth, None
-    valid = _valid_cols(board)
-    if not valid:
+
+    piece = AI if maximizing else HUMAN
+    actions = [("D", c) for c in _valid_drops(board)] + [("P", c) for c in _valid_pops(board, piece, rules)]
+    if not actions:
         return 0, None
     if depth == 0 or time.monotonic() > deadline:
-        return _evaluate(board), None
+        return _evaluate(board, connect_n, wrap), None
 
-    best_col = valid[0]
+    best_act = actions[0]
     if maximizing:
         val = -math.inf
-        for col in valid:
-            _drop(board, col, AI)
-            sc, _ = _minimax(board, depth - 1, alpha, beta, False, deadline)
-            _undo_col(board, col)
+        for act in actions:
+            nb = _apply_action(board, act, AI)
+            # If PopOut creates simultaneous lines, mover (AI) wins
+            if _find_win(nb, AI, connect_n, wrap):
+                sc = 100000 + depth
+            else:
+                sc, _ = _minimax(nb, depth - 1, alpha, beta, False, deadline, rules, connect_n)
             if sc > val:
-                val, best_col = sc, col
+                val, best_act = sc, act
             alpha = max(alpha, val)
             if alpha >= beta:
                 break
-        return val, best_col
+        return val, best_act
     else:
         val = math.inf
-        for col in valid:
-            _drop(board, col, HUMAN)
-            sc, _ = _minimax(board, depth - 1, alpha, beta, True, deadline)
-            _undo_col(board, col)
+        for act in actions:
+            nb = _apply_action(board, act, HUMAN)
+            if _find_win(nb, HUMAN, connect_n, wrap):
+                sc = -100000 - depth
+            else:
+                sc, _ = _minimax(nb, depth - 1, alpha, beta, True, deadline, rules, connect_n)
             if sc < val:
-                val, best_col = sc, col
+                val, best_act = sc, act
             beta = min(beta, val)
             if alpha >= beta:
                 break
-        return val, best_col
+        return val, best_act
 
 
-def _ai_pick_col(board: list[list[int]], diff: str) -> int:
-    valid = _valid_cols(board)
+def _ai_pick_action(board: list[list[int]], diff: str, rules: dict) -> tuple[str, int]:
+    _, _, connect_n = _board_dims(rules)
+    wrap = bool(rules.get("wrap_around"))
+    actions = [("D", c) for c in _valid_drops(board)] + [("P", c) for c in _valid_pops(board, AI, rules)]
+
     if diff == "Easy":
-        # Take immediate win if spotted, otherwise mostly random
-        for c in valid:
-            _drop(board, c, AI)
-            win = _find_win(board, AI) is not None
-            _undo_col(board, c)
-            if win:
-                return c
-        if random.random() < 0.7:
-            return random.choice(valid)
-        _, col = _minimax([r[:] for r in board], 1, -math.inf, math.inf, True, time.monotonic() + 0.5)
-        return col if col is not None else random.choice(valid)
+        for act in actions:
+            nb = _apply_action(board, act, AI)
+            if _find_win(nb, AI, connect_n, wrap):
+                return act
+        return random.choice(actions)
 
-    depth = 3 if diff == "Medium" else 5
-    _, col = _minimax([r[:] for r in board], depth, -math.inf, math.inf, True, time.monotonic() + 1.2)
-    return col if col is not None else valid[0]
+    heavy = bool(rules.get("five_in_row") or rules.get("popout"))
+    depth = 3 if diff == "Medium" else (4 if heavy else 5)
+    _, act = _minimax(board, depth, -math.inf, math.inf, True, time.monotonic() + 1.1, rules, connect_n)
+    return act if act in actions else actions[0]
+
+
+def _active_rules_list(rules: dict) -> list[str]:
+    out = []
+    if rules.get("five_in_row"):
+        out.append("5-in-a-Row (8×7)")
+    if rules.get("wrap_around"):
+        out.append("Wrap-Around Columns")
+    if rules.get("popout"):
+        out.append("PopOut")
+    return out
 
 
 def _render_board_html(board: list[list[int]], win_cells: set[tuple[int, int]], last_cell) -> None:
-    cells = []
-    for r in range(ROWS):
-        row_cells = []
-        for c in range(COLS):
+    rows, cols = len(board), len(board[0])
+    disc_px = 46 if cols >= 8 else 52
+    max_w = 490 if cols >= 8 else 456
+    row_htmls = []
+    for r in range(rows):
+        cells = []
+        for c in range(cols):
             v = board[r][c]
-            if v == HUMAN:
-                bg = "#D4AF37"
-            elif v == AI:
-                bg = "#EF4444"
-            else:
-                bg = "#0D1117"
+            bg = "#D4AF37" if v == HUMAN else ("#EF4444" if v == AI else "#0D1117")
             if (r, c) in win_cells:
                 ring = "box-shadow:0 0 0 3px #4ADE80 inset;"
             elif last_cell == (r, c):
                 ring = "box-shadow:0 0 0 3px #F8FAFC inset;"
             else:
                 ring = "border:1px solid rgba(148,163,184,0.28);"
-            row_cells.append(f'<div style="width:52px;height:52px;border-radius:50%;background:{bg};{ring}margin:auto;"></div>')
-        cells.append('<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:8px;margin-bottom:8px;">' + "".join(row_cells) + "</div>")
+            cells.append(f'<div style="width:{disc_px}px;height:{disc_px}px;border-radius:50%;background:{bg};{ring}margin:auto;"></div>')
+        row_htmls.append(f'<div style="display:grid;grid-template-columns:repeat({cols},1fr);gap:8px;margin-bottom:8px;">{"".join(cells)}</div>')
 
-    board_html = (
-        '<div style="background:#1E293B;border:2px solid rgba(212,175,55,0.4);border-radius:14px;'
-        'padding:14px;max-width:456px;margin:0 auto;">'
-        + "".join(cells)
-        + "</div>"
+    st.markdown(
+        f'<div style="background:#1E293B;border:2px solid rgba(212,175,55,0.4);border-radius:14px;'
+        f'padding:14px;max-width:{max_w}px;margin:0 auto;">{"".join(row_htmls)}</div>',
+        unsafe_allow_html=True,
     )
-    st.markdown(board_html, unsafe_allow_html=True)
 
 
 def _init_c4_state() -> None:
-    if "c4_board" not in st.session_state:
-        st.session_state.c4_board = _new_board()
+    if "c4_board" not in st.session_state or "c4_rules" not in st.session_state:
+        st.session_state.c4_rules = {"five_in_row": False, "wrap_around": False, "popout": False}
+        st.session_state.c4_board = _new_board(6, 7)
         st.session_state.c4_diff = "Medium"
-        st.session_state.c4_history = []  # list of (col, row, piece)
+        st.session_state.c4_history = []  # list of (prev_board_snapshot, action_label, piece)
+        st.session_state.c4_last_cell = None
         st.session_state.c4_win_cells = set()
         st.session_state.c4_result = None
         st.session_state.c4_saved = False
 
 
-def _reset_c4(diff: str, ai_first: bool) -> None:
-    b = _new_board()
+def _reset_c4(diff: str, ai_first: bool, rules: dict) -> None:
+    rows, cols, _ = _board_dims(rules)
+    b = _new_board(rows, cols)
     hist = []
+    last_cell = None
     if ai_first:
-        col = _ai_pick_col(b, diff)
-        r = _drop(b, col, AI)
-        hist.append((col, r, AI))
+        snap = _copy_board(b)
+        act = _ai_pick_action(b, diff, rules)
+        r = _drop(b, act[1], AI)
+        hist.append((snap, f"D{act[1] + 1}", AI))
+        last_cell = (r, act[1])
+    st.session_state.c4_rules = dict(rules)
     st.session_state.c4_board = b
     st.session_state.c4_diff = diff
     st.session_state.c4_history = hist
+    st.session_state.c4_last_cell = last_cell
     st.session_state.c4_win_cells = set()
     st.session_state.c4_result = None
     st.session_state.c4_saved = False
+
+
+def _execute_human_turn(kind: str, col: int) -> None:
+    rules = st.session_state.c4_rules
+    board = st.session_state.c4_board
+    diff = st.session_state.c4_diff
+    _, _, connect_n = _board_dims(rules)
+    wrap = bool(rules.get("wrap_around"))
+
+    snap_h = _copy_board(board)
+    if kind == "D":
+        r = _drop(board, col, HUMAN)
+        if r < 0:
+            return
+        st.session_state.c4_last_cell = (r, col)
+    else:
+        if not _pop(board, col, HUMAN):
+            return
+        st.session_state.c4_last_cell = (len(board) - 1, col)
+    st.session_state.c4_history.append((snap_h, f"{kind}{col + 1}", HUMAN))
+
+    # Mover wins first if PopOut creates simultaneous lines
+    hu_win = _find_win(board, HUMAN, connect_n, wrap)
+    ai_win_after_pop = _find_win(board, AI, connect_n, wrap) if kind == "P" else None
+    if hu_win:
+        st.session_state.c4_win_cells = set(hu_win)
+        st.session_state.c4_result = "Win"
+        return
+    if ai_win_after_pop:
+        st.session_state.c4_win_cells = set(ai_win_after_pop)
+        st.session_state.c4_result = "Loss"
+        return
+    if not _valid_drops(board) and not _valid_pops(board, AI, rules):
+        st.session_state.c4_result = "Draw"
+        return
+
+    snap_a = _copy_board(board)
+    ai_kind, ai_col = _ai_pick_action(board, diff, rules)
+    if ai_kind == "D":
+        ar = _drop(board, ai_col, AI)
+        st.session_state.c4_last_cell = (ar, ai_col)
+    else:
+        _pop(board, ai_col, AI)
+        st.session_state.c4_last_cell = (len(board) - 1, ai_col)
+    st.session_state.c4_history.append((snap_a, f"{ai_kind}{ai_col + 1}", AI))
+
+    ai_win = _find_win(board, AI, connect_n, wrap)
+    hu_win_after_pop = _find_win(board, HUMAN, connect_n, wrap) if ai_kind == "P" else None
+    if ai_win:
+        st.session_state.c4_win_cells = set(ai_win)
+        st.session_state.c4_result = "Loss"
+    elif hu_win_after_pop:
+        st.session_state.c4_win_cells = set(hu_win_after_pop)
+        st.session_state.c4_result = "Win"
+    elif not _valid_drops(board) and not _valid_pops(board, HUMAN, rules):
+        st.session_state.c4_result = "Draw"
 
 
 def render_connect4_game() -> None:
     _init_c4_state()
     board = st.session_state.c4_board
     diff = st.session_state.c4_diff
+    rules = st.session_state.c4_rules
     result = st.session_state.c4_result
     hist = st.session_state.c4_history
-    last_cell = (hist[-1][1], hist[-1][0]) if hist else None
+    rows, cols, connect_n = _board_dims(rules)
 
-    c1, c2, c3, c4 = st.columns([1.2, 1.2, 1.0, 1.0])
+    with st.expander("⚙️ House Rules & Alternate Variants (toggle before starting a new game)", expanded=False):
+        r1, r2, r3 = st.columns(3)
+        with r1:
+            v_5 = st.checkbox("5-in-a-Row (8×7 Grid)", value=rules["five_in_row"], help="Expands the board to 8 columns × 7 rows and requires 5 connected discs to win.", key="c4_r_5")
+        with r2:
+            v_wrap = st.checkbox("Wrap-Around Columns", value=rules["wrap_around"], help="Left and right board edges connect horizontally and diagonally.", key="c4_r_wrap")
+        with r3:
+            v_pop = st.checkbox("PopOut (Pop Bottom Disc)", value=rules["popout"], help="Lets either player pop out one of their own bottom discs instead of dropping.", key="c4_r_pop")
+
+    c1, c2, c3, c4 = st.columns([1.2, 1.2, 1.2, 1.0])
     with c1:
         pick_diff = st.selectbox("AI Difficulty", ["Easy", "Medium", "Hard"], index=["Easy", "Medium", "Hard"].index(diff), key="c4_cfg_diff")
     with c2:
@@ -216,66 +340,59 @@ def render_connect4_game() -> None:
     with c3:
         st.write("")
         st.write("")
-        if st.button("New Game", type="primary", use_container_width=True, key="c4_new"):
-            _reset_c4(pick_diff, first_pick.startswith("AI"))
+        if st.button("New Game (Apply Rules)", type="primary", use_container_width=True, key="c4_new"):
+            _reset_c4(pick_diff, first_pick.startswith("AI"), {"five_in_row": v_5, "wrap_around": v_wrap, "popout": v_pop})
             st.rerun()
     with c4:
         st.write("")
         st.write("")
         if st.button("Undo Turn", disabled=len(hist) == 0, use_container_width=True, key="c4_undo"):
-            # Pop AI reply (if any) and last human move
             if hist and hist[-1][2] == AI and len(hist) >= 2:
-                col_a, row_a, _ = hist.pop()
-                board[row_a][col_a] = EMPTY
-                col_h, row_h, _ = hist.pop()
-                board[row_h][col_h] = EMPTY
-            elif hist and hist[-1][2] == HUMAN:
-                col_h, row_h, _ = hist.pop()
-                board[row_h][col_h] = EMPTY
+                hist.pop()
+                snap, _, _ = hist.pop()
+                st.session_state.c4_board = snap
+            elif hist:
+                snap, _, _ = hist.pop()
+                st.session_state.c4_board = snap
+            st.session_state.c4_last_cell = None
             st.session_state.c4_win_cells = set()
             st.session_state.c4_result = None
             st.session_state.c4_saved = False
             st.rerun()
 
-    st.caption("🟡 **You** vs. 🔴 **Arcade AI** • Highlighted ring shows the latest drop; green rings mark the winning line.")
+    active_variants = _active_rules_list(rules)
+    st.caption(
+        f"🟡 **You** vs. 🔴 **Arcade AI** • Connect **{connect_n}** • "
+        f"Active rules: **{', '.join(active_variants) if active_variants else 'Standard'}**"
+    )
 
     if result == "Win":
-        st.success(f"Four in a row — **You Win** in {len(hist)} plies!")
+        st.success(f"{connect_n} in a row — **You Win** in {len(hist)} plies!")
     elif result == "Loss":
-        st.error(f"Four in a row — **AI Wins** in {len(hist)} plies.")
+        st.error(f"{connect_n} in a row — **AI Wins** in {len(hist)} plies.")
     elif result == "Draw":
-        st.info("Board full — **Draw**.")
+        st.info("No legal moves remaining — **Draw**.")
 
-    # Column drop buttons aligned over the board
-    _, mid, _ = st.columns([1, 2.2, 1])
+    _, mid, _ = st.columns([0.8, 2.6, 0.8])
     with mid:
-        btn_cols = st.columns(COLS)
-        for col in range(COLS):
-            with btn_cols[col]:
-                disabled = bool(result) or board[0][col] != EMPTY
-                if st.button(f"↓ {col + 1}", key=f"c4_col_{col}", disabled=disabled, use_container_width=True):
-                    r = _drop(board, col, HUMAN)
-                    if r >= 0:
-                        hist.append((col, r, HUMAN))
-                        win_line = _find_win(board, HUMAN)
-                        if win_line:
-                            st.session_state.c4_win_cells = set(win_line)
-                            st.session_state.c4_result = "Win"
-                        elif not _valid_cols(board):
-                            st.session_state.c4_result = "Draw"
-                        else:
-                            ai_col = _ai_pick_col(board, diff)
-                            ar = _drop(board, ai_col, AI)
-                            hist.append((ai_col, ar, AI))
-                            ai_win = _find_win(board, AI)
-                            if ai_win:
-                                st.session_state.c4_win_cells = set(ai_win)
-                                st.session_state.c4_result = "Loss"
-                            elif not _valid_cols(board):
-                                st.session_state.c4_result = "Draw"
+        drop_cols = st.columns(cols)
+        for col in range(cols):
+            with drop_cols[col]:
+                if st.button(f"↓ {col + 1}", key=f"c4_drop_{col}", disabled=bool(result) or board[0][col] != EMPTY, use_container_width=True):
+                    _execute_human_turn("D", col)
                     st.rerun()
 
-        _render_board_html(board, st.session_state.c4_win_cells, last_cell)
+        _render_board_html(board, st.session_state.c4_win_cells, st.session_state.c4_last_cell)
+
+        if rules.get("popout"):
+            st.caption("PopOut — remove your own gold disc from the bottom row:")
+            pop_cols = st.columns(cols)
+            for col in range(cols):
+                with pop_cols[col]:
+                    can_pop = (not result) and board[rows - 1][col] == HUMAN
+                    if st.button(f"↑ {col + 1}", key=f"c4_pop_{col}", disabled=not can_pop, use_container_width=True):
+                        _execute_human_turn("P", col)
+                        st.rerun()
 
     if result:
         st.divider()
@@ -286,7 +403,8 @@ def render_connect4_game() -> None:
                 blunder = st.text_input("Key Blunder (optional)", key="c4_blunder")
                 lesson = st.text_input("Lesson / Takeaway (optional)", key="c4_lesson")
                 if st.form_submit_button("Save Match to Game_History", type="primary", use_container_width=True):
-                    cols_str = " ".join(str(c + 1) for c, _, _ in hist)
+                    moves_str = " ".join(lbl for _, lbl, _ in hist)
+                    rules_meta = ", ".join(active_variants) if active_variants else "Standard"
                     if append_row(
                         "Game_History",
                         {
@@ -298,7 +416,7 @@ def render_connect4_game() -> None:
                             "Score_Or_Moves": f"{len(hist)} plies",
                             "Key_Blunder": blunder.strip(),
                             "Lesson": lesson.strip(),
-                            "PGN_Or_Meta": f"Columns: {cols_str}",
+                            "PGN_Or_Meta": f"Rules: {rules_meta} | Moves: {moves_str}",
                         },
                     ):
                         st.session_state.c4_saved = True
