@@ -360,3 +360,55 @@ def render_action_toolbar(prefix: str, can_discard: bool = True) -> tuple[bool, 
             use_container_width=True,
         )
     return end_clicked, save_clicked
+
+def render_trick_history(
+    rounds: list[dict],
+    seat_names: list[str],
+    title: str = "Hand Trick History",
+    seat_count: int = 4,
+) -> None:
+    """Renders every completed trick of the current dealt hand as visual playing cards."""
+    if not rounds:
+        st.caption(f"{title}: no completed tricks yet this hand.")
+        return
+
+    with st.expander(f"{title} ({len(rounds)} round{'s' if len(rounds) != 1 else ''})", expanded=True):
+        for rnd in reversed(rounds):
+            t_no = rnd.get("trick_no", "?")
+            winner = rnd.get("winner", 0)
+            extra = rnd.get("extra", "")
+            cards_map = rnd.get("cards", {})
+            win_lbl = seat_names[winner] if 0 <= winner < len(seat_names) else "—"
+
+            slots = []
+            for s in range(seat_count):
+                c = cards_map.get(s)
+                s_lbl = seat_names[s].split()[0]
+                badge = "👑 " if s == winner else ""
+                slots.append(
+                    f'<div style="display:inline-flex;flex-direction:column;align-items:center;gap:3px;">'
+                    f'<span style="font-size:0.72rem;color:#F3E5AB;">{badge}{html.escape(s_lbl)}</span>'
+                    f'{render_card_html(c)}'
+                    f'</div>'
+                )
+            meta = f" • {html.escape(extra)}" if extra else ""
+            st.markdown(
+                f'<div class="card-slate" style="padding:10px 12px;margin-bottom:8px;">'
+                f'<div class="card-label">Trick {t_no} • Won by {html.escape(win_lbl)}{meta}</div>'
+                f'<div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin-top:4px;">'
+                f'{"".join(slots)}</div></div>',
+                unsafe_allow_html=True,
+            )
+
+def render_practice_hands(hands: list[list[str]], seat_names: list[str], prefix: str) -> None:
+    """Optional toggle to inspect AI hands face-up during a hand."""
+    show = st.toggle("Practice Mode: Reveal AI Hands", value=False, key=f"{prefix}_reveal_hands")
+    if not show:
+        return
+    for s in range(1, len(hands)):
+        cards_html = "".join(render_card_html(c) for c in hands[s])
+        st.markdown(
+            f'<div style="margin-bottom:8px;"><div class="card-label">{html.escape(seat_names[s])}</div>'
+            f'<div class="hand-strip" style="justify-content:flex-start;">{cards_html}</div></div>',
+            unsafe_allow_html=True,
+        )
