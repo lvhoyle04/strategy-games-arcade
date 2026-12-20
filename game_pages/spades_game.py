@@ -7,7 +7,6 @@ from ui_kit import (
     render_felt_table,
     render_hand_fan,
     render_practice_hands,
-    render_trick_history,
 )
 
 SUITS = ["D", "C", "H", "S"]
@@ -183,7 +182,7 @@ def _resolve_trick() -> None:
         "trick_no": st.session_state.sp_trick_no + 1,
         "winner": win_seat,
         "cards": dict(trick),
-        "extra": f"Took with {_card_str(win_card)}",
+        "extra": f"Took {_card_str(win_card)}",
     })
     st.session_state.sp_last_trick = list(trick)
     st.session_state.sp_trick = []
@@ -335,6 +334,7 @@ def render_spades_game() -> None:
         st.session_state.sp_show_save = True
 
     target_pts = 250 if rules.get("short_250") else 500
+    us_s, them_s = st.session_state.sp_team_scores
     st.caption(f"First team to **{target_pts}** pts • Active rules: **{', '.join(active_variants) if active_variants else 'Standard'}**")
 
     t1, t2 = st.columns(2)
@@ -342,7 +342,7 @@ def render_spades_game() -> None:
         st.markdown(
             f'<div class="card" style="padding:10px 14px;">'
             f'<div class="card-label">Your Team (You + North AI)</div>'
-            f'<div class="card-val">{st.session_state.sp_team_scores[0]} pts '
+            f'<div class="card-val">{us_s} pts '
             f'<span style="font-size:0.85rem;color:#9BA7B4;">• Bags: {st.session_state.sp_bags[0]} • '
             f'Tricks: {st.session_state.sp_tricks_won[0] + st.session_state.sp_tricks_won[2]} / {st.session_state.sp_bids[0] + st.session_state.sp_bids[2]}</span></div>'
             f'</div>',
@@ -352,7 +352,7 @@ def render_spades_game() -> None:
         st.markdown(
             f'<div class="card-slate" style="padding:10px 14px;">'
             f'<div class="card-label">Opponents (West AI + East AI)</div>'
-            f'<div class="card-val-light">{st.session_state.sp_team_scores[1]} pts '
+            f'<div class="card-val-light">{them_s} pts '
             f'<span style="font-size:0.85rem;color:#9BA7B4;">• Bags: {st.session_state.sp_bags[1]} • '
             f'Tricks: {st.session_state.sp_tricks_won[1] + st.session_state.sp_tricks_won[3]} / {st.session_state.sp_bids[1] + st.session_state.sp_bids[3]}</span></div>'
             f'</div>',
@@ -360,6 +360,7 @@ def render_spades_game() -> None:
         )
 
     seat_names = ["You (South)", "West AI", "North (Partner)", "East AI"]
+    scores_txt = [f"{us_s} (Us)", f"{them_s} (Them)", f"{us_s} (Us)", f"{them_s} (Them)"]
     metas = []
     for s in range(4):
         if phase == "bid":
@@ -375,16 +376,19 @@ def render_spades_game() -> None:
         if phase == "bid"
         else f"TRICK {st.session_state.sp_trick_no + 1}/13 • {'♠ BROKEN' if st.session_state.sp_broken else 'UNBROKEN'}"
     )
+    show_all = st.toggle("Show All Dealt Rounds on Felt", value=False, key="sp_all_rounds")
     render_felt_table(
         seat_names=seat_names,
+        seat_scores=scores_txt,
         seat_metas=metas,
         card_counts=counts,
         trick_map=trick_map,
         center_label=center_lbl,
         active_seat=st.session_state.sp_turn if phase == "play" else (0 if phase == "bid" else None),
+        rounds_spread=st.session_state.get("sp_trick_log", []),
+        show_all_rounds=show_all,
     )
 
-    render_trick_history(st.session_state.get("sp_trick_log", []), seat_names, title="Spades Hand Ledger")
     render_practice_hands(st.session_state.sp_hands, seat_names, "sp")
 
     my_hand = st.session_state.sp_hands[0]
