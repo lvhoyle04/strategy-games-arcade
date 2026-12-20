@@ -10,6 +10,12 @@ RANKS = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"]
 RVAL = {r: i for i, r in enumerate(RANKS, start=2)}
 PASS_DIRS = ["Left", "Right", "Across", "Hold (No Pass)"]
 
+MOON_MODES = {
+    "choose": "Shooter Chooses (-26/-36 or +26 Others)",
+    "add_others": "Always Give Others +26",
+    "subtract_self": "Always Subtract 26 (-36 w/ J♦)",
+}
+
 
 def _card_str(card: str) -> str:
     return f"{card[:-1]}{SUIT_SYM[card[-1]]}"
@@ -53,7 +59,6 @@ def _legal_cards(hand: list[str], trick: list[tuple[int, str]], trick_no: int, b
 
 
 def _ai_choose_pass(hand: list[str], rules: dict) -> list[str]:
-    # Pass dangerous high spades, high hearts, and high clubs/diamonds
     def danger(c: str) -> int:
         r, s = c[:-1], c[-1]
         v = RVAL[r]
@@ -62,13 +67,12 @@ def _ai_choose_pass(hand: list[str], rules: dict) -> list[str]:
         if c in ("AS", "KS"):
             return 90 + v
         if rules.get("jd_minus_10") and c == "JD":
-            return -50  # Keep Jack of Diamonds!
+            return -50
         if s == "H":
             return 60 + v
         return v
 
-    ranked = sorted(hand, key=danger, reverse=True)
-    return ranked[:3]
+    return sorted(hand, key=danger, reverse=True)[:3]
 
 
 def _ai_play_card(seat: int, hand: list[str], trick: list[tuple[int, str]], trick_no: int, broken: bool, rules: dict) -> str:
@@ -80,9 +84,7 @@ def _ai_play_card(seat: int, hand: list[str], trick: list[tuple[int, str]], tric
     if diff == "Easy":
         return random.choice(legal)
 
-    # Leading a trick
     if not trick:
-        # Try to flush out Q♠ safely if holding low spades
         low_spades = [c for c in legal if c.endswith("S") and RVAL[c[:-1]] < 12]
         if low_spades and diff == "Hard" and random.random() < 0.55:
             return min(low_spades, key=lambda c: RVAL[c[:-1]])
@@ -100,19 +102,15 @@ def _ai_play_card(seat: int, hand: list[str], trick: list[tuple[int, str]], tric
     if follow:
         under = [c for c in follow if RVAL[c[:-1]] < high_led]
         if under:
-            # Play highest card that still ducks under current winner
             pick = max(under, key=lambda c: RVAL[c[:-1]])
             if pick == "QS" and len(under) > 1:
-                under_no_q = [c for c in under if c != "QS"]
-                return max(under_no_q, key=lambda c: RVAL[c[:-1]])
+                return max((c for c in under if c != "QS"), key=lambda c: RVAL[c[:-1]])
             return pick
-        # Forced to overtake: if last seat and zero penalty points on table, dump highest non-QS
         if is_last and trick_pts == 0:
             safe_hi = [c for c in follow if c != "QS"]
             return max(safe_hi or follow, key=lambda c: RVAL[c[:-1]])
         return min(follow, key=lambda c: RVAL[c[:-1]])
 
-    # Void in led suit: dump Q♠, then high spades (AS/KS), then highest hearts!
     if "QS" in legal:
         return "QS"
     hi_spades = [c for c in legal if c in ("AS", "KS")]
@@ -135,8 +133,11 @@ def _active_rules_list(rules: dict) -> list[str]:
         labels.append("Blood on Trick 1")
     if rules.get("no_passing"):
         labels.append("No Passing")
-    if rules.get("moon_subtract"):
-        labels.append("Shoot Moon: -26 Self")
+    mm = rules.get("moon_mode", "choose")
+    if mm == "choose":
+        labels.append("Moon: Shooter Chooses (-26/-36 or +26 Others)")
+    elif mm == "subtract_self":
+        labels.append("Moon: Always -26 Self (-36 w/ J♦)")
     if rules.get("quick_50"):
         labels.append("50-Pt Quick Game")
     return labels
@@ -146,8 +147,7 @@ def _deal_hearts_hand() -> None:
     rules = st.session_state.ht_rules
     deck = [r + s for s in SUITS for r in RANKS]
     random.shuffle(deck)
-    hands = [_sort_hand(deck[i * 13 : (i + 1) * 13]) for i in range(4)]
-    st.session_state.ht_hands = hands
+    st.session_state.ht_hands = [_sort_hand(deck[i * 13 : (i + 1) * 13]) for i in range(4)]
     st.session_state.ht_taken = [[], [], [], []]
     st.session_state.ht_trick = []
     st.session_state.ht_last_trick = []
@@ -155,11 +155,11 @@ def _deal_hearts_hand() -> None:
     st.session_state.ht_broken = False
     st.session_state.ht_pass_sel = []
     st.session_state.ht_hand_summary = ""
+    st.session_state.ht_moon_shooter = None
+    st.session_state.ht_moon_has_jd = False
 
-    hand_idx = st.session_state.ht_hand_num
-    pass_dir = "Hold (No Pass)" if rules.get("no_passing") else PASS_DIRS[hand_idx % 4]
+    pass_dir = "Hold (No Pass)" if rules.get("no_passing") else PASS_DIRS[st.session_state.ht_hand_num % 4]
     st.session_state.ht_pass_dir = pass_dir
-
     if pass_dir == "Hold (No Pass)":
         st.session_state.ht_phase = "play"
         _start_first_trick()
@@ -168,10 +168,9 @@ def _deal_hearts_hand() -> None:
 
 
 def _start_first_trick() -> None:
-    hands = st.session_state.ht_hands
     leader = 0
     for s in range(4):
-        if "2C" in hands[s]:
+        if "2C" in st.session_state.ht_hands[s]:
             leader = s
             break
     st.session_state.ht_turn = leader
@@ -179,10 +178,9 @@ def _start_first_trick() -> None:
 
 
 def _resolve_trick() -> None:
-    rules = st.session_state.ht_rules
     trick = st.session_state.ht_trick
     led_suit = trick[0][1][-1]
-    win_seat, win_card = max(
+    win_seat, _ = max(
         (item for item in trick if item[1][-1] == led_suit),
         key=lambda item: RVAL[item[1][:-1]],
     )
@@ -198,45 +196,108 @@ def _resolve_trick() -> None:
         _advance_ai_turns()
 
 
-def _score_hand() -> None:
-    rules = st.session_state.ht_rules
-    taken = st.session_state.ht_taken
-    raw_pts = [0, 0, 0, 0]
-    moon_shooter = None
-
-    for s in range(4):
-        hearts_and_q = sum(1 for c in taken[s] if c.endswith("H")) + (13 if "QS" in taken[s] else 0)
-        if hearts_and_q == 26:
-            moon_shooter = s
-        raw_pts[s] = sum(_card_pts(c, rules) for c in taken[s])
-
-    names = ["You", "West", "North", "East"]
+def _compute_moon_deltas(shooter: int, choice: str, taken: list[list[str]], jd_on: bool) -> list[int]:
     delta = [0, 0, 0, 0]
-    if moon_shooter is not None:
-        if rules.get("moon_subtract"):
-            for s in range(4):
-                jd_bonus = -10 if (rules.get("jd_minus_10") and "JD" in taken[s]) else 0
-                delta[s] = (-26 if s == moon_shooter else 0) + jd_bonus
-            summary = f"🌙 **{names[moon_shooter]} Shot the Moon!** (-26 pts to {names[moon_shooter]})."
+    for s in range(4):
+        jd_bonus = -10 if (jd_on and "JD" in taken[s]) else 0
+        if choice == "subtract_self":
+            delta[s] = (-26 if s == shooter else 0) + jd_bonus
         else:
-            for s in range(4):
-                jd_bonus = -10 if (rules.get("jd_minus_10") and "JD" in taken[s]) else 0
-                delta[s] = (0 if s == moon_shooter else 26) + jd_bonus
-            summary = f"🌙 **{names[moon_shooter]} Shot the Moon!** (+26 pts to everyone else)."
-    else:
-        delta = raw_pts
-        summary = "Hand points: " + " • ".join(f"{names[s]}: {delta[s]:+d}" for s in range(4))
+            delta[s] = (0 if s == shooter else 26) + jd_bonus
+    return delta
 
+
+def _ai_pick_moon_choice(shooter: int, taken: list[list[str]], rules: dict) -> str:
+    jd_on = bool(rules.get("jd_minus_10"))
+    target = 50 if rules.get("quick_50") else 100
+    cur = st.session_state.ht_scores
+
+    d_add = _compute_moon_deltas(shooter, "add_others", taken, jd_on)
+    d_sub = _compute_moon_deltas(shooter, "subtract_self", taken, jd_on)
+    s_add = [cur[i] + d_add[i] for i in range(4)]
+    s_sub = [cur[i] + d_sub[i] for i in range(4)]
+
+    # If adding +26 ends the game with the AI uniquely in first place, take that immediately
+    if max(s_add) >= target and s_add[shooter] == min(s_add) and s_add.count(min(s_add)) == 1:
+        return "add_others"
+
+    # If AI is already close to busting, subtracting -26 (or -36) gives immediate breathing room
+    if cur[shooter] >= target * 0.6 and max(s_add) < target:
+        return "subtract_self"
+
+    # Otherwise compare margin relative to lowest opponent
+    gap_add = s_add[shooter] - min(s_add[i] for i in range(4) if i != shooter)
+    gap_sub = s_sub[shooter] - min(s_sub[i] for i in range(4) if i != shooter)
+    return "subtract_self" if gap_sub < gap_add else "add_others"
+
+
+def _apply_moon_choice(shooter: int, choice: str) -> None:
+    rules = st.session_state.ht_rules
+    jd_on = bool(rules.get("jd_minus_10"))
+    taken = st.session_state.ht_taken
+    names = ["You", "West", "North", "East"]
+    shooter_has_jd = jd_on and "JD" in taken[shooter]
+
+    delta = _compute_moon_deltas(shooter, choice, taken, jd_on)
     for s in range(4):
         st.session_state.ht_scores[s] += delta[s]
 
-    st.session_state.ht_hand_summary = summary
+    if choice == "subtract_self":
+        pts_lbl = "-36" if shooter_has_jd else "-26"
+        note = f"🌙 **{names[shooter]} Shot the Moon!** Chose **{pts_lbl} to self**."
+    else:
+        if shooter_has_jd:
+            note = f"🌙 **{names[shooter]} Shot the Moon!** Chose **+26 to everyone else** and **-10 (J♦) to self**."
+        else:
+            note = f"🌙 **{names[shooter]} Shot the Moon!** Chose **+26 to everyone else**."
+
+    st.session_state.ht_hand_summary = note
+    st.session_state.ht_moon_shooter = None
+    st.session_state.ht_moon_has_jd = False
+
     target = 50 if rules.get("quick_50") else 100
     if max(st.session_state.ht_scores) >= target:
         st.session_state.ht_phase = "match_over"
-        my_score = st.session_state.ht_scores[0]
-        min_score = min(st.session_state.ht_scores)
-        st.session_state.ht_result = "Win" if my_score == min_score else "Loss"
+        st.session_state.ht_result = "Win" if st.session_state.ht_scores[0] == min(st.session_state.ht_scores) else "Loss"
+    else:
+        st.session_state.ht_phase = "hand_over"
+
+
+def _score_hand() -> None:
+    rules = st.session_state.ht_rules
+    taken = st.session_state.ht_taken
+    names = ["You", "West", "North", "East"]
+    moon_shooter = None
+
+    for s in range(4):
+        hq = sum(1 for c in taken[s] if c.endswith("H")) + (13 if "QS" in taken[s] else 0)
+        if hq == 26:
+            moon_shooter = s
+            break
+
+    if moon_shooter is not None:
+        mode = rules.get("moon_mode", "choose")
+        if mode == "choose":
+            if moon_shooter == 0:
+                st.session_state.ht_moon_shooter = 0
+                st.session_state.ht_moon_has_jd = bool(rules.get("jd_minus_10") and "JD" in taken[0])
+                st.session_state.ht_phase = "moon_choice"
+                return
+            pick = _ai_pick_moon_choice(moon_shooter, taken, rules)
+            _apply_moon_choice(moon_shooter, pick)
+            return
+        _apply_moon_choice(moon_shooter, mode)
+        return
+
+    delta = [sum(_card_pts(c, rules) for c in taken[s]) for s in range(4)]
+    for s in range(4):
+        st.session_state.ht_scores[s] += delta[s]
+    st.session_state.ht_hand_summary = "Hand points: " + " • ".join(f"{names[s]}: {delta[s]:+d}" for s in range(4))
+
+    target = 50 if rules.get("quick_50") else 100
+    if max(st.session_state.ht_scores) >= target:
+        st.session_state.ht_phase = "match_over"
+        st.session_state.ht_result = "Win" if st.session_state.ht_scores[0] == min(st.session_state.ht_scores) else "Loss"
     else:
         st.session_state.ht_phase = "hand_over"
 
@@ -247,12 +308,7 @@ def _advance_ai_turns() -> None:
         seat = st.session_state.ht_turn
         hand = st.session_state.ht_hands[seat]
         card = _ai_play_card(
-            seat,
-            hand,
-            st.session_state.ht_trick,
-            st.session_state.ht_trick_no,
-            st.session_state.ht_broken,
-            rules,
+            seat, hand, st.session_state.ht_trick, st.session_state.ht_trick_no, st.session_state.ht_broken, rules
         )
         hand.remove(card)
         if card.endswith("H") or (rules.get("qs_breaks_hearts") and card == "QS"):
@@ -265,14 +321,14 @@ def _advance_ai_turns() -> None:
 
 
 def _init_hearts_state() -> None:
-    if "ht_scores" not in st.session_state:
+    if "ht_scores" not in st.session_state or "moon_mode" not in st.session_state.get("ht_rules", {}):
         st.session_state.ht_diff = "Medium"
         st.session_state.ht_rules = {
             "jd_minus_10": False,
             "qs_breaks_hearts": True,
             "blood_first_trick": False,
             "no_passing": False,
-            "moon_subtract": False,
+            "moon_mode": "choose",
             "quick_50": False,
         }
         st.session_state.ht_scores = [0, 0, 0, 0]
@@ -289,14 +345,22 @@ def render_hearts_game() -> None:
     with st.expander("⚙️ House Rules & Alternate Variants (toggle before starting a new match)", expanded=False):
         r1, r2, r3 = st.columns(3)
         with r1:
-            v_jd = st.checkbox("Jack of Diamonds (-10 pts)", value=rules["jd_minus_10"], help="Omnibus rule: capturing J♦ subtracts 10 points.", key="ht_r_jd")
+            v_jd = st.checkbox("Jack of Diamonds (-10 pts)", value=rules["jd_minus_10"], help="Omnibus rule: capturing J♦ subtracts 10 points (stacks with Shoot the Moon for -36 or -10/+26).", key="ht_r_jd")
             v_qs = st.checkbox("Queen of Spades Breaks Hearts", value=rules["qs_breaks_hearts"], help="Playing Q♠ allows leading Hearts on subsequent tricks.", key="ht_r_qs")
         with r2:
             v_blood = st.checkbox("Blood on the First Trick", value=rules["blood_first_trick"], help="Allows dumping Hearts or Q♠ on Trick 1 if void in Clubs.", key="ht_r_bl")
             v_nopass = st.checkbox("No Passing", value=rules["no_passing"], help="Skip the 3-card pass at the start of each hand.", key="ht_r_np")
         with r3:
-            v_moon = st.checkbox("Shoot Moon: Subtract 26 from Self", value=rules["moon_subtract"], help="Shooter loses 26 points instead of adding 26 to opponents.", key="ht_r_mn")
             v_50 = st.checkbox("50-Point Quick Game", value=rules["quick_50"], help="End match at 50 points instead of 100.", key="ht_r_50")
+            moon_keys = list(MOON_MODES.keys())
+            cur_mm = rules.get("moon_mode", "choose")
+            v_moon_mode = st.selectbox(
+                "Shoot the Moon Scoring",
+                moon_keys,
+                index=moon_keys.index(cur_mm) if cur_mm in moon_keys else 0,
+                format_func=lambda k: MOON_MODES[k],
+                key="ht_r_mm",
+            )
 
     c1, c2 = st.columns([1.4, 1.1])
     with c1:
@@ -311,7 +375,7 @@ def render_hearts_game() -> None:
                 "qs_breaks_hearts": v_qs,
                 "blood_first_trick": v_blood,
                 "no_passing": v_nopass,
-                "moon_subtract": v_moon,
+                "moon_mode": v_moon_mode,
                 "quick_50": v_50,
             }
             st.session_state.ht_scores = [0, 0, 0, 0]
@@ -328,7 +392,6 @@ def render_hearts_game() -> None:
         f"Active rules: **{', '.join(active_variants) if active_variants else 'Standard'}**"
     )
 
-    # Scoreboard
     names = ["You (South)", "West AI", "North AI", "East AI"]
     sc_cols = st.columns(4)
     for i in range(4):
@@ -346,7 +409,6 @@ def render_hearts_game() -> None:
     phase = st.session_state.ht_phase
     my_hand = st.session_state.ht_hands[0]
 
-    # --- PASS PHASE ---
     if phase == "pass":
         pdir = st.session_state.ht_pass_dir
         sel = st.session_state.ht_pass_sel
@@ -378,24 +440,39 @@ def render_hearts_game() -> None:
             st.rerun()
         return
 
-    # --- TABLE / CURRENT TRICK ---
     trick_map = {seat: _card_str(c) for seat, c in st.session_state.ht_trick}
     last_map = {seat: _card_str(c) for seat, c in st.session_state.ht_last_trick}
     t_cols = st.columns(4)
     for s in range(4):
         with t_cols[s]:
-            cur_c = trick_map.get(s, "—")
-            prev_c = last_map.get(s, "—")
             st.markdown(
                 f'<div class="card" style="text-align:center;padding:10px;">'
                 f'<div class="card-label">{html.escape(names[s])}</div>'
-                f'<div style="font-size:1.35rem;font-weight:700;color:#F3E5AB;">{html.escape(cur_c)}</div>'
-                f'<div style="font-size:0.74rem;color:#9BA7B4;">Last trick: {html.escape(prev_c)}</div>'
+                f'<div style="font-size:1.35rem;font-weight:700;color:#F3E5AB;">{html.escape(trick_map.get(s, "—"))}</div>'
+                f'<div style="font-size:0.74rem;color:#9BA7B4;">Last trick: {html.escape(last_map.get(s, "—"))}</div>'
                 f'</div>',
                 unsafe_allow_html=True,
             )
 
-    if phase == "play":
+    if phase == "moon_choice":
+        has_jd = st.session_state.ht_moon_has_jd
+        st.success(
+            "🌙 **You Shot the Moon!**"
+            + (" You also captured the **Jack of Diamonds (J♦)**—pick how to score it:" if has_jd else " Pick how to apply your bonus:")
+        )
+        m1, m2 = st.columns(2)
+        with m1:
+            sub_lbl = "Take -36 pts Myself" if has_jd else "Take -26 pts Myself"
+            if st.button(sub_lbl, type="primary", use_container_width=True, key="ht_moon_sub"):
+                _apply_moon_choice(0, "subtract_self")
+                st.rerun()
+        with m2:
+            add_lbl = "Give Others +26 (I Take -10)" if has_jd else "Give Everyone Else +26"
+            if st.button(add_lbl, use_container_width=True, key="ht_moon_add"):
+                _apply_moon_choice(0, "add_others")
+                st.rerun()
+
+    elif phase == "play":
         st.caption(f"Trick **{st.session_state.ht_trick_no + 1} / 13** • Hearts Broken: **{'Yes' if st.session_state.ht_broken else 'No'}**")
         legal = set(_legal_cards(my_hand, st.session_state.ht_trick, st.session_state.ht_trick_no, st.session_state.ht_broken, rules))
         st.markdown("#### Your Hand")
