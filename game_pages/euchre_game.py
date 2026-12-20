@@ -8,7 +8,6 @@ from ui_kit import (
     render_felt_table,
     render_hand_fan,
     render_practice_hands,
-    render_trick_history,
 )
 
 SUITS = ["S", "H", "D", "C"]
@@ -391,6 +390,7 @@ def render_euchre_game() -> None:
 
     seat_names = ["You (South)", "West AI", "North (Partner)", "East AI"]
     trump_lbl = SUIT_NAME.get(st.session_state.eu_trump or "", "Not Set")
+    us_s, them_s = st.session_state.eu_scores
     st.caption(
         f"First to **{target_pts}** pts • Dealer: **{seat_names[st.session_state.eu_dealer]}** • "
         f"Trump: **{trump_lbl}** • Active rules: **{', '.join(active_variants) if active_variants else 'Standard'}**"
@@ -401,7 +401,7 @@ def render_euchre_game() -> None:
         st.markdown(
             f'<div class="card" style="padding:10px 14px;">'
             f'<div class="card-label">Your Team (You + North)</div>'
-            f'<div class="card-val">{st.session_state.eu_scores[0]} / {target_pts} pts '
+            f'<div class="card-val">{us_s} / {target_pts} pts '
             f'<span style="font-size:0.85rem;color:#9BA7B4;">• Tricks: {st.session_state.eu_tricks_won[0]}</span></div></div>',
             unsafe_allow_html=True,
         )
@@ -409,39 +409,38 @@ def render_euchre_game() -> None:
         st.markdown(
             f'<div class="card-slate" style="padding:10px 14px;">'
             f'<div class="card-label">Opponents (West + East)</div>'
-            f'<div class="card-val-light">{st.session_state.eu_scores[1]} / {target_pts} pts '
+            f'<div class="card-val-light">{them_s} / {target_pts} pts '
             f'<span style="font-size:0.85rem;color:#9BA7B4;">• Tricks: {st.session_state.eu_tricks_won[1]}</span></div></div>',
             unsafe_allow_html=True,
         )
 
     active_set = set(_active_seats())
-    metas = []
-    counts = []
-    for s in range(4):
-        tag = " (Dealer)" if s == st.session_state.eu_dealer else ""
-        if s not in active_set:
-            metas.append(f"Sitting Out{tag}")
-            counts.append(0)
-        else:
-            metas.append(f"{'Partner' if s == 2 else 'Seat'}{tag}")
-            counts.append(len(st.session_state.eu_hands[s]))
-
+    scores_txt = [f"{us_s}/{target_pts}", f"{them_s}/{target_pts}", f"{us_s}/{target_pts}", f"{them_s}/{target_pts}"]
+    metas = [
+        ("Sitting Out" if s not in active_set else ("Partner" if s == 2 else "Seat"))
+        + (" • Dealer" if s == st.session_state.eu_dealer else "")
+        for s in range(4)
+    ]
+    counts = [0 if s not in active_set else len(st.session_state.eu_hands[s]) for s in range(4)]
     trick_map = {seat: card for seat, card in st.session_state.eu_trick}
     center_lbl = (
         f"BIDDING • UP: {_card_str(st.session_state.eu_upcard)}"
         if phase == "bid1"
         else ("BIDDING RD 2" if phase == "bid2" else f"TRICK {st.session_state.eu_trick_no + 1}/5 • {trump_lbl.upper()}")
     )
+    show_all = st.toggle("Show All Dealt Rounds on Felt", value=False, key="eu_all_rounds")
     render_felt_table(
         seat_names=seat_names,
+        seat_scores=scores_txt,
         seat_metas=metas,
         card_counts=counts,
         trick_map=trick_map,
         center_label=center_lbl,
         active_seat=st.session_state.eu_turn if phase == "play" else (0 if phase in ("bid1", "bid2", "dealer_discard") else None),
+        rounds_spread=st.session_state.get("eu_trick_log", []),
+        show_all_rounds=show_all,
     )
 
-    render_trick_history(st.session_state.get("eu_trick_log", []), seat_names, title="Euchre Hand Ledger")
     render_practice_hands(st.session_state.eu_hands, seat_names, "eu")
 
     if st.session_state.eu_bid_log:
@@ -546,7 +545,6 @@ def render_euchre_game() -> None:
         st.success(st.session_state.eu_hand_summary)
         if st.button("Deal Next Hand", type="primary", use_container_width=True, key="eu_next_hand"):
             st.session_state.eu_hand_num += 1
-            st.session_state.eu_dealer = (st.session_state.eu_dealer + 1) % 4
             _deal_euchre_hand()
             st.rerun()
 
