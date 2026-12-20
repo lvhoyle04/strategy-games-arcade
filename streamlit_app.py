@@ -13,6 +13,9 @@ from game_pages.lobby import render_lobby
 from game_pages.chess_game import render_chess_game
 from game_pages.connect4_game import render_connect4_game
 from game_pages.reversi_game import render_reversi_game
+from game_pages.hearts_game import render_hearts_game
+from game_pages.spades_game import render_spades_game
+from game_pages.euchre_game import render_euchre_game
 
 inject_theme()
 
@@ -24,7 +27,7 @@ if "arc_user" not in st.session_state:
 # ==========================================
 if not st.session_state.arc_user:
     st.markdown('<div class="hub-title">♟️ STRATEGY GAMES ARCADE</div>', unsafe_allow_html=True)
-    st.markdown('<div class="hub-sub">Chess • Connect 4 • Reversi • Tabletop Session Log</div>', unsafe_allow_html=True)
+    st.markdown('<div class="hub-sub">Chess • Connect 4 • Reversi • Hearts • Spades • Euchre</div>', unsafe_allow_html=True)
 
     c1, c2, c3 = st.columns([1, 1.2, 1])
     with c2:
@@ -70,6 +73,9 @@ pages = [
     st.Page(render_chess_game, title="Chess", icon="♟️", url_path="chess"),
     st.Page(render_connect4_game, title="Connect 4", icon="🟡", url_path="connect-4"),
     st.Page(render_reversi_game, title="Reversi", icon="⚫", url_path="reversi"),
+    st.Page(render_hearts_game, title="Hearts", icon="♥️", url_path="hearts"),
+    st.Page(render_spades_game, title="Spades", icon="♠️", url_path="spades"),
+    st.Page(render_euchre_game, title="Euchre", icon="🃏", url_path="euchre"),
 ]
 
 pg = st.navigation(pages, position="top")
